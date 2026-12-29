@@ -1230,7 +1230,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| E0 | Benchmark suite, baseline and profiling | Design recorded; implementation pending |
+| E0 | Benchmark suite, baseline and profiling | Fixed-work local baseline recorded; profiling and epoch baseline pending |
 | E1 | Reuse forward trace during training | Planned |
 | E2 | Reusable workspaces and contiguous layouts | Planned |
 | E3 | Selective backpropagation and direct gradient accumulation | Planned |
@@ -1379,3 +1379,81 @@ dependency is introduced. README documents local Release baseline commands.
 Parent b7c2272028a8e5630d1719af4a35991986fa0e4e had 18 successful available
 checks across Ubuntu, macOS, Windows, coverage and sanitizers; Format was
 not returned. This increment requires build and local benchmark verification.
+
+### E0 maintainer fixed-work baseline (2026-12-29)
+
+Maintainer supplied `ann-engine-baseline.csv` in the development conversation
+following publication of 759d3d3ebf7aaed497016c1bdd7dced494caa5ca.
+Input file SHA-256:
+`5d23af604503b0f2dc41af3c108b29c0ca982a13bcc85473b9e0191c6e3baa85`.
+The CSV schema matches that commit, but checkout SHA, executable hash,
+compiler, flags and machine metadata are not embedded in the supplied
+file; attribution to that revision is provisional until confirmed.
+All 18 available CI checks at that revision succeeded; Format was not
+reported. Local run contains 81 distinct timing rows, seed 42, seven
+measured trials, two warm-ups and one effective worker throughout.
+No duplicate operation/configuration rows or inconsistent min/median/max
+ordering observed. All reported p95 values equal the maximum (nearest
+rank with seven observations); do not infer tail latency from them.
+
+Median elapsed times in nanoseconds per complete operation:
+
+| Shape | Batch | Inference | VJP | Training step |
+|---|---:|---:|---:|---:|
+| pendulum | 1 | 5042 | 11708 | 29833 |
+| pendulum | 16 | 67708 | 130834 | 200000 |
+| pendulum | 64 | 219208 | 466000 | 628875 |
+| pendulum | 256 | 638708 | 1323083 | 1632166 |
+| cartpole | 1 | 6375 | 17833 | 43459 |
+| cartpole | 16 | 111500 | 248417 | 367958 |
+| cartpole | 64 | 395542 | 897083 | 1244500 |
+| cartpole | 256 | 1381250 | 3174125 | 4423084 |
+| manipulator | 1 | 19459 | 46500 | 128333 |
+| manipulator | 16 | 341500 | 712084 | 1138791 |
+| manipulator | 64 | 1298334 | 2873292 | 4185291 |
+| manipulator | 256 | 5237708 | 11410917 | 16845417 |
+| quadrotor | 1 | 36667 | 87417 | 237084 |
+| quadrotor | 16 | 623541 | 1299625 | 2039958 |
+| quadrotor | 64 | 2409583 | 5257167 | 7735125 |
+| quadrotor | 256 | 9768208 | 20885833 | 30705208 |
+| multidimensional | 1 | 153625 | 357375 | 1031042 |
+| multidimensional | 16 | 2463541 | 5362750 | 8330042 |
+| multidimensional | 64 | 9877583 | 21304833 | 31704750 |
+| multidimensional | 256 | 39754500 | 85605583 | 125547458 |
+| stress | 1 | 657500 | 1520625 | 4390166 |
+| stress | 16 | 10288542 | 22289958 | 34802166 |
+| stress | 64 | 40788542 | 88865250 | 131771833 |
+
+| Shape | Parameters | Single inference (ns) | Input Jacobian (ns) |
+|---|---:|---:|---:|
+| pendulum | 1185 | 4208 | 9666 |
+| cartpole | 4545 | 6250 | 11959 |
+| manipulator | 18950 | 19375 | 208042 |
+| quadrotor | 35204 | 36625 | 256500 |
+| multidimensional | 142088 | 160375 | 2093125 |
+| stress | 566800 | 629417 | 17227250 |
+
+The median of the 81 per-row relative MAD values (MAD/median) is 0.81%;
+73/81 are at most 3%. Maximum relative MAD is 7.44%. Whole-process
+peak RSS is 80,642,048 bytes (76.91 MiB); this is the sweep high-water
+mark, not a per-operation workspace measure.
+
+At batch 64, VJP/inference median ratios are 2.13--2.27 and training
+step/inference ratios are 2.87--3.23. Larger networks exhibit almost
+linear batch scaling, unlike the smallest pendulum proxy where fixed
+costs can be amortized. These ratios compare different complete API
+operations and do not decompose the time into forward, backward,
+optimizer, allocations or validation. Source evidence of duplicate
+forward computation motivates E1, but its actual speedup must be
+measured. Jacobian/single-inference ratios grow to 13.05 and 27.37
+on the multidimensional and stress proxies respectively; retain
+Jacobian optimization in E9, not ahead of shared infrastructure.
+
+E0 remains open: collect machine/build identity, operation-specific
+profiling/allocation evidence and fixed-epoch/held-out convergence
+baseline before claiming complete qualification. The supplied sweep
+does not measure epoch training, convergence, allocation counts,
+parallel scaling or comparisons with external engines. Preserve
+these medians for matched OLD/NEW runs; repeat paired measurements
+on the same hardware before drawing causal speedup conclusions.
+No runtime implementation change in this evidence update.
