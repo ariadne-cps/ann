@@ -1230,7 +1230,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| E0 | Benchmark suite, baseline and profiling | Fixed-work local baseline recorded; profiling and epoch baseline pending |
+| E0 | Benchmark suite, baseline and profiling | Identified fixed-work and epoch baselines recorded; allocation/CPU profiling pending |
 | E1 | Reuse forward trace during training | Planned |
 | E2 | Reusable workspaces and contiguous layouts | Planned |
 | E3 | Selective backpropagation and direct gradient accumulation | Planned |
@@ -1493,3 +1493,106 @@ ANN engine or Instruments/heaptrack. Prior tip 31aab8065675fd4cdc70b6d422e36ad24
 had 13 successful and five pending available checks, no known failures
 and Format absent at inspection. Local profiling results and actual epoch
 baseline remain the E0 evidence gates before E1.
+
+### E0 identified local baseline and epoch evidence (2026-12-29)
+
+Maintainer supplied ann-e0-evidence.tar.gz, SHA-256
+9387c651bcfd4af2074151c4b1242c0b76023464cd7c8b6ac3b359aff4744551.
+Manifest reports campaign_complete=true, five successful processes and
+checkout 3fcb15724bef746a7f711555f4258ce89df03588, executable SHA-256
+0f3f54eb10b00bc3ea0afe969a21d18adffa2c004203072758aa18977fd72b19.
+Apple M2 Ultra, arm64, 24 logical/physical CPUs, 64 GiB RAM,
+Darwin 25.6.0; AppleClang 21.0.0 (clang-2100.3.34.2), CMake 4.4.2,
+Ninja, single-configuration Release, -O3 -DNDEBUG, GNU C++20, arm64.
+Compile commands SHA-256
+4e9571832d6d3358e3eaf29ee78dde4307b331c347e92383e79f1488bfee65ee.
+CMake cache SHA-256
+db41f8b715146ef7d7ffc700c1da6bd26e8022b1393b9251626a2f1694720a03.
+Direct dependency pins:
+Benchmarking 8dca1e7eb605a378852e574632c9e9b82641f582,
+Build 5e6444ffb2db773a2f0a333b83936054a9aaec0f,
+PythonCommon f5ce8d588b4f10a705cf09c1540d4bd0faf097cc,
+Threading dbaf62b1956de605433bc392017bdf6a73942c65,
+Testing 26bef6a9499676fc041b26a0be39bb0b1f482df0.
+Manifest records local build identity, not independent proof of executable
+provenance. Do not copy machine-local paths from the manifest into the repo.
+
+Use this identified run as the preferred E0 OLD reference. Fixed-work:
+81 distinct timing rows, seed 42, seven trials/two warm-ups, one worker.
+Median relative MAD 0.493%; maximum 5.607%; all nearest-rank p95 values
+equal the respective maximum. Sweep peak RSS 71,122,944 bytes (67.83 MiB).
+Median times (ns per complete operation), preserving the full sweep:
+
+| Shape | Batch | Inference | VJP | Training step |
+|---|---:|---:|---:|---:|
+| pendulum | 1 | 1583 | 4041 | 10416 |
+| pendulum | 16 | 22750 | 55458 | 81083 |
+| pendulum | 64 | 90167 | 217416 | 306000 |
+| pendulum | 256 | 357750 | 867916 | 1238250 |
+| cartpole | 1 | 5209 | 14958 | 34042 |
+| cartpole | 16 | 81750 | 204209 | 291875 |
+| cartpole | 64 | 323625 | 769375 | 1095417 |
+| cartpole | 256 | 1274167 | 3058250 | 4352916 |
+| manipulator | 1 | 19250 | 46500 | 128792 |
+| manipulator | 16 | 320792 | 706125 | 1090041 |
+| manipulator | 64 | 1285250 | 2802792 | 4164583 |
+| manipulator | 256 | 5152584 | 11233250 | 16732834 |
+| quadrotor | 1 | 36667 | 93250 | 245500 |
+| quadrotor | 16 | 613417 | 1305250 | 2037209 |
+| quadrotor | 64 | 2438666 | 5187500 | 7759459 |
+| quadrotor | 256 | 9758417 | 22246458 | 30967250 |
+| multidimensional | 1 | 153917 | 371959 | 998875 |
+| multidimensional | 16 | 2441375 | 5255208 | 8185916 |
+| multidimensional | 64 | 9800250 | 21308000 | 32017916 |
+| multidimensional | 256 | 39527792 | 85014375 | 125186542 |
+| stress | 1 | 626750 | 1550708 | 4317459 |
+| stress | 16 | 10277000 | 22343417 | 34579917 |
+| stress | 64 | 40209500 | 88520375 | 129606833 |
+
+| Shape | Single inference (ns) | Input Jacobian (ns) |
+|---|---:|---:|
+| pendulum | 1458 | 3167 |
+| cartpole | 5042 | 9625 |
+| manipulator | 19292 | 206291 |
+| quadrotor | 36417 | 260459 |
+| multidimensional | 154209 | 2083083 |
+| stress | 660667 | 17049417 |
+
+Compared with the first uploaded sweep (whose machine/build identity
+was not recorded), all 81 keys match. Median new/old timing ratios
+by shape: pendulum 0.4084, cartpole 0.8201, manipulator 0.9908,
+quadrotor 1.0037, multidimensional 0.9937, stress 0.9936.
+Across the four larger shapes the median ratio is 0.9943, range
+0.9394--1.0667. The smaller shapes differ materially despite no engine
+optimization between the two recorded repository revisions.
+The cause is unestablished; possible environmental, warm-up, build
+or measurement effects must not be presented as confirmed. Low
+within-run MAD does not establish between-run reproducibility.
+Do not claim an algorithmic speedup. Use paired OLD/NEW runs with
+identical build options and randomized/alternating order, particularly
+for the smallest workloads.
+
+Epoch results, seed 42, 1024 training and 256 independently seeded
+held-out states, one warm-up and three measured trials, one worker:
+
+| Workload | Batch | Epochs | Steps | Median ns | Initial held-out loss | Final held-out loss | Peak RSS bytes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| pendulum fixed | 16 | 5 | 320 | 25138500 | 0.10372442697770856 | 1.5970691000840399e-06 | 2719744 |
+| cartpole fixed | 64 | 5 | 80 | 91600625 | 0.30674642040123246 | 0.00084024041489846825 | 3162112 |
+| quadrotor fixed | 64 | 5 | 80 | 637764583 | 0.62039030213273516 | 0.0049540530846458259 | 8568832 |
+| pendulum target | 64 | 3 | 48 | 15673042 | 0.10372442697770856 | 0.00063896866008017852 | 2654208 |
+
+Pendulum reached the exploratory 0.001 threshold after three of the
+allowed 20 epochs; target-mode timing includes per-epoch validation.
+All four runs passed their built-in exact replay checks as evidenced
+by successful completion. This is single-seed synthetic behavioral
+cloning, not statistical convergence qualification or control safety.
+Fixed epoch cases include final held-out evaluation in elapsed time.
+Process RSS includes common setup and verification, not just training.
+
+The actual collector execution is now confirmed by the supplied archive.
+No allocation traces or sampled CPU stacks are included. E0 still needs
+the targeted profiling evidence agreed before E1. Prior tip had 16
+successful and two running available CI checks, both Windows arm;
+Format was not returned. No engine or benchmark implementation changes
+in this evidence-only update.
