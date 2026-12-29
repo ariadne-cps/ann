@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
+#include <cstdlib>
 #include <iostream>
 #include <iomanip>
 #include <limits>
@@ -333,6 +334,12 @@ int main(int argc, const char* argv[]) {
                 (selection.operation == "time_to_target") != (selection.target_loss > 0.0))
                 throw std::invalid_argument("operation and epoch/target options do not match");
         }
+        // Opt-in diagnostic handshake: the parent profiler owns stdin.
+        // Never block a normal benchmark or include the wait in its timings.
+        const char* profile_wait = std::getenv("ARIADNE_ANN_PROFILE_WAIT");
+        const bool wait_for_profiler = profile_wait != nullptr && std::string(profile_wait) == "1";
+        if (wait_for_profiler && selection.operation.empty())
+            throw std::invalid_argument("profiling wait requires a single selected operation");
         const Bench::Runner runner(cli.warmups(), 1u);
         std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
         std::cerr << std::setprecision(std::numeric_limits<double>::max_digits10);
@@ -361,6 +368,11 @@ int main(int argc, const char* argv[]) {
         if (!matched)
             throw std::invalid_argument("unknown workload shape");
         report_peak_memory();
+        if (wait_for_profiler) {
+            std::cout.flush();
+            std::cerr << "ann_profile_ready\n" << std::flush;
+            (void)std::cin.get();
+        }
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "benchmark_engine: " << error.what() << '\n';

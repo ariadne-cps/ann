@@ -274,3 +274,35 @@ count as if it represented pure kernel allocations. Keep symbolized traces
 or use a separate optimized build with debug information if necessary.
 Record profiler version and build identity separately. Neither profiler
 nor the collection script is a production or CI dependency.
+
+### E0 macOS profiling without full Xcode
+
+The native `sample` and `malloc_history` tools can collect the initial
+profiling evidence without Instruments. Build with optimization and debug
+symbols in a separate directory; do not compare these timings against the
+Release baseline.
+
+```sh
+cmake -S . -B build-profile -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build-profile --parallel --target benchmark_engine
+python3 benchmarks/profile_engine_macos.py --build-dir build-profile --output ann-e0-profile
+```
+
+The collector samples a long quadrotor epoch workload and separately logs
+malloc/free events and high-water allocations for quadrotor inference,
+VJP and training (batch 64, three trials, no warm-ups). It sets
+MallocStackLoggingNoCompact only in the allocation-profile child and
+uses a benchmark-only stdin handshake after computation, outside timed
+regions. Closing stdin releases the process. The default benchmark
+never waits. The event logs include setup, resets, verification and
+temporary allocations; high-water reports describe live allocations,
+not cumulative allocation traffic. The manifest retains failures, build
+and executable identities. Native tools may require local permission to
+inspect the child; consult `man sample` and `man malloc_history` if an
+inspection fails. Do not disable system security or interpret partial
+reports as complete evidence. No profiler execution in CI.
+
+Review the output before sharing; malloc event logs may be large.
+```sh
+tar -czf ann-e0-profile.tar.gz ann-e0-profile
+```

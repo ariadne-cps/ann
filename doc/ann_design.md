@@ -1596,3 +1596,28 @@ the targeted profiling evidence agreed before E1. Prior tip had 16
 successful and two running available CI checks, both Windows arm;
 Format was not returned. No engine or benchmark implementation changes
 in this evidence-only update.
+
+### E0 macOS native profiling alternative (no Instruments requirement)
+
+Maintainer requested avoiding a full Xcode installation. Added a
+maintainer-only macOS collector using the OS sample and malloc_history
+tools (see their local manual pages; malloc_history -allEvents includes
+allocation/free history with MallocStackLoggingNoCompact, whereas
+-allBySize -highWaterMark reports live allocations at the peak).
+Build an optimized symbolized executable separately from Release.
+Sample a quadrotor B64 80-epoch workload for five seconds, then collect
+three independent allocation profiles (infer_batch, batch_vjp, train_step;
+three trials, zero warm-ups). Selected workloads are exploratory, not
+a comprehensive profile. The benchmark-only ARIADNE_ANN_PROFILE_WAIT=1
+handshake emits a marker and waits on stdin after the selected operation
+and RSS report; no wait in normal runs or timed regions. The collector
+holds the child alive until the malloc tools complete, with bounded
+timeouts and cleanup on failure. No allocator replacement, production
+engine change or CI profiling. Event logs include setup, trial resets
+and verification; use stack attribution, not total events divided by
+trial count. A successful tool exit still requires inspection of
+symbolization and report content. No native macOS execution verified
+in this increment. Prior tip 31e3d01e4d07101e59dc9281b4109f6fc363aca7
+had 16 successful, two running available checks and no reported Format.
+E0 remains open until the targeted profiling evidence is received and
+interpreted; retain the identified Release baseline for E1 comparisons.
