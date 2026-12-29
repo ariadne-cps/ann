@@ -661,6 +661,7 @@ using ReverseRowKernel = void (*)(std::span<const double>, std::span<const doubl
  */
 template<bool Accumulate>
 inline ReverseRowKernel<Accumulate> select_reverse_row(std::size_t width) {
+    (void)width; // Scalar fallback builds do not otherwise inspect the layer width.
 #if defined(__aarch64__) && defined(__ARM_NEON) && !defined(_MSC_VER)
     if (width >= 2u)
         return &reverse_row_neon<Accumulate>;
