@@ -1253,3 +1253,33 @@ status; never claim measured speedups or green CI without evidence.
 - 2026-12-29: E0 design policy and workload matrix recorded. No runtime or
   benchmark implementation changes in this increment. Baseline timings and
   primary-source bibliography verification remain pending.
+
+
+### E0 first fixed-work engine benchmark
+
+Added benchmark_engine with five controller-shaped proxies, deterministic
+nonlinear synthetic targets, binary64 AdamW, batch sizes 1/16/64/256 and
+separate inference and single-update timings. Each trial resets the trainer
+outside timing; two warmups and five measured trials per operation, median
+nanoseconds, direct CSV stdout without Logging wrapping. Sequential baseline
+only. This is a first slice, not a complete E0 qualification: independent
+validation datasets, derivative timings, stress cases, configurable sweeps,
+memory metrics and convergence campaigns remain pending. Build and CI
+qualification pending; no performance measurements yet.
+
+### E10 monitoring and cooperative termination (approved)
+
+Use Ariadne Logging above default verbosity, with configurable reporting
+intervals and coordinator-only output. Disabled logging must not construct
+messages or compute diagnostic metrics. Reuse already available loss; schedule
+validation and expensive diagnostics explicitly, independently of verbosity
+when needed for stopping. Keep monitoring separate from stopping policies:
+target loss, patience/tolerance, iteration/time budget, external cooperative
+cancellation and caller-defined criteria. Stop at committed step boundaries;
+optionally retain best snapshot and matching optimizer state. Logging alone
+must not alter numerical work or results. Benchmark disabled/enabled overhead
+and verify cancellation and checkpoint consistency. Cite adopted methods in
+Doxygen with verified primary references. Do not advance E10 ahead of E0-E9.
+
+- 2026-12-29: E0 first benchmark implementation and E10 monitoring policy.
+  Published qualification and local timings remain to be established.
