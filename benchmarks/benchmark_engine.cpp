@@ -336,8 +336,12 @@ int main(int argc, const char* argv[]) {
         }
         // Opt-in diagnostic handshake: the parent profiler owns stdin.
         // Never block a normal benchmark or include the wait in its timings.
+#if defined(__APPLE__)
         const char* profile_wait = std::getenv("ARIADNE_ANN_PROFILE_WAIT");
         const bool wait_for_profiler = profile_wait != nullptr && std::string(profile_wait) == "1";
+#else
+        constexpr bool wait_for_profiler = false;
+#endif
         if (wait_for_profiler && selection.operation.empty())
             throw std::invalid_argument("profiling wait requires a single selected operation");
         const Bench::Runner runner(cli.warmups(), 1u);
