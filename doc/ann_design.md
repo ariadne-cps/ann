@@ -1230,7 +1230,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 
 | Phase | Deliverable | Status |
 |---|---|---|
-| E0 | Benchmark suite, baseline and profiling | Identified fixed-work and epoch baselines recorded; allocation/CPU profiling pending |
+| E0 | Benchmark suite, baseline and profiling | Initial local evidence gate completed; expanded scalability qualification remains in E8–E12 |
 | E1 | Reuse forward trace during training | Planned |
 | E2 | Reusable workspaces and contiguous layouts | Planned |
 | E3 | Selective backpropagation and direct gradient accumulation | Planned |
@@ -1621,3 +1621,85 @@ in this increment. Prior tip 31e3d01e4d07101e59dc9281b4109f6fc363aca7
 had 16 successful, two running available checks and no reported Format.
 E0 remains open until the targeted profiling evidence is received and
 interpreted; retain the identified Release baseline for E1 comparisons.
+
+### E0 targeted profiling evidence and exit gate (2026-12-29)
+
+Native archive ann-e0-profile.tar.gz SHA-256
+ba33b55f72c15616da9d2573b209873f60b932bb4842137584ded188620f796e.
+Manifest checkout 045a532a388f7b8682553da2de2ea24414d859de,
+executable SHA-256 dd713a2eb571e695ca5e93e31bd3e6962b5b739aa8b983f397c5250f5403d097,
+cache SHA-256 dc1c74c1d834aef5625fbc142819e291c98bb8e3b2a29ead858bb9afbb2d754c.
+All four collector processes completed successfully. macOS 26.6.2
+(25G83), separate optimized symbolized build. Native sample report
+contains 4246 main-thread observations and shows the two separate
+forward paths in train_batch. The native allocation event reports
+give these process-wide ALLOC counts and sums of requested bytes
+(excluding VM_ALLOC and FREE), quadrotor B64, three trials, zero warmups:
+
+| Operation | ALLOC events | Cumulative requested bytes |
+|---|---:|---:|
+| infer_batch | 1423 | 2538920 |
+| batch_vjp | 4882 | 59341832 |
+| train_step | 6076 | 65900552 |
+
+Both VJP and training reports contain exactly 192 allocations of
+281632 bytes with differentiate_validated on the stack, totaling
+54073344 bytes each (64 samples x 3 trials x 35204 parameters x
+8 bytes). This is cumulative traffic, not live memory. E3 should
+remove the per-sample full parameter gradient while preserving
+gradient semantics and accumulation order where feasible.
+
+Independent Instruments Time Profiler export ann-cpu-export.zip
+SHA-256 bef6ff85aefb324ff08c8486df511b8e57dfc790b279782e7da691cd6756d6ee.
+TOC: Instruments 27.3 (27C47), macOS 26.6.2 (25G83), quadrotor B64,
+80 epochs, 1024 training states, concurrency 0, zero warmups, three
+trials; target exit status 0, recording duration 31.769270 s.
+XML contains 30911 rows, all main thread of benchmark_engine,
+Running state and 1 ms sample weight. Resolve XML id/ref links for
+both backtraces and frames; count each row once, including inline
+frames only as stack context. One row has a sentinel instead of a
+backtrace. Mutually exclusive stack categories, denominator all rows:
+
+| Stack category | Samples | Share (%) |
+|---|---:|---:|
+| Forward under train_batch loss evaluation | 9597 | 31.047 |
+| Forward under train_batch VJP | 9493 | 30.711 |
+| differentiate_validated outside forward | 6634 | 21.462 |
+| differentiate_batch outside per-sample differentiation/forward | 4534 | 14.668 |
+| Remaining train_batch loss evaluation | 88 | 0.285 |
+| Remaining train_batch work | 435 | 1.407 |
+| Held-out loss_batch | 61 | 0.197 |
+| Outside these calls (including sentinel) | 69 | 0.223 |
+
+Forward categories require the forward frame and train_batch
+ancestor, separated by differentiation ancestry; other categories
+are assigned by the deepest applicable operation. These are sample
+weights, not exact CPU durations or exclusive instruction costs.
+Combined forward share 61.758%; hypothetical removal of first
+forward with zero compensating cost gives 1/(1-9597/30911)=1.4503x,
+not a measured speedup. Inlining and stack attribution may limit
+comparison with native sample. Both tools independently identify
+the duplicate forward as a major cost. Preserve finite checks and
+numerical semantics; do not infer permission to use fast-math.
+
+Instruments Allocations launch stalled before main: native stuck
+process sample shows 871 observations in dyld initialization through
+Xcode's liboainject.dylib, 869 in its usleep/nanosleep path.
+No ANN computation on those stacks. Precise cause of the Instruments
+startup wait remains unknown. Do not modify ANN or disable platform
+security to work around it. Native malloc_history evidence satisfies
+the initial allocation profiling gate; Instruments Allocations
+remains optional for later investigations. No profiled timings used
+as Release baseline.
+
+E0 initial evidence gate is now complete: identified Release
+fixed-work and epoch baseline, CPU sampling and allocation attribution.
+This is not final full-matrix performance qualification; retain
+parallel/shape scaling, external comparisons, cleanup and repeated
+paired measurements in their scheduled phases. E1 is next: reuse
+forward traces without introducing a public generic tape or changing
+loss, reduction, freeze masks, snapshot or transactional semantics.
+No engine change in this evidence update. At inspection the current
+main had all 18 available CI checks successful, including both
+Windows Release jobs; Format not reported. New commit qualification
+is separate.
