@@ -477,7 +477,7 @@ complementary to, not a replacement for, the earlier full E5e2 sweep.
 For end-to-end dispatch qualification, use two clean worktrees at
 the E3 scalar reference and the current E5 revision. E3 runtime SHA
 54140748c435c0c85250be990f59247a9e08d11d; E5 runtime/dispatch
-revision at this plan update: d822fbad7d485e58490265d002bd9428d606201c.
+revision at this plan update: a436be4ec2d6d69f0f28387d3ed666a32cc36884 (same engine code as d822fbad7d485e58490265d002bd9428d606201c, plus the collector).
 The E3 worktree intentionally has no dense-kernel benchmark target.
 
 ```sh

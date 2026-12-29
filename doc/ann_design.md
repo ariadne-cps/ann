@@ -3024,7 +3024,8 @@ engine dispatch or a different compiler/CPU.
 
 E5e3c engine comparison uses E3 code 54140748c435c0c85250be990f59247a9e08d11d
 as the pre-dispatch scalar reference and E5 revision
-d822fbad7d485e58490265d002bd9428d606201c. Build separate clean
+a436be4ec2d6d69f0f28387d3ed666a32cc36884 (same engine code as parent
+d822fbad7d485e58490265d002bd9428d606201c, plus the collector). Build separate clean
 Release worktrees with matching CMake configuration, compiler and
 host; run existing run_engine_baseline.py fixed-work plus epoch/
 time-to-target scenarios in three alternating paired trials. Both
