@@ -38,8 +38,13 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <span>
 #include <stdexcept>
+
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(_MSC_VER)
+#include <arm_neon.h>
+#endif
 
 namespace Ariadne::NeuralCpu::DenseKernel {
 
@@ -184,6 +189,85 @@ inline void reverse_row_portable(std::span<const double> weights,
                                    delta, gradient.subspan(offset),
                                    previous.subspan(offset));
 }
+
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(_MSC_VER)
+
+inline constexpr bool neon_available = true;
+
+/** @brief Both binary64 lanes must be finite.
+ *
+ *  An ordered absolute comparison with the largest finite double
+ *  rejects infinities and NaNs. Reduce only the integer comparison
+ *  mask, never the floating-point arithmetic lanes.
+ *  Intrinsics follow @cite ArmNeonIntrinsicsReference.
+ */
+inline bool neon_all_finite(float64x2_t values) {
+    const auto mask = vcaleq_f64(values, vdupq_n_f64(std::numeric_limits<double>::max()));
+    return vminvq_u32(vreinterpretq_u32_u64(mask)) != 0u;
+}
+
+/** @brief AArch64 Advanced SIMD reverse row, two binary64 features per vector.
+ *
+ *  Independent feature lanes of the rank-one and transposed matvec
+ *  contributions (@cite Dongarra1988ExtendedBLAS), specialized for
+ *  the checked ANN reverse sweep (@cite Rumelhart1986Backpropagation).
+ *  Use the FMUL and FMLA intrinsics specified by
+ *  @cite ArmNeonIntrinsicsReference. Keep each product separately
+ *  rounded and checked before any reduction. Check the reduced
+ *  gradient and the input-adjoint FMA as well. There is no horizontal
+ *  floating-point reduction, reassociation or change in row/sample
+ *  order. The scalar tail has the same arithmetic and span contract.
+ *  The first failing diagnostic may differ between independent lanes;
+ *  all overflow failures discard the operation-local result.
+ *  @pre Same span lengths, finite operands and nonaliasing destinations
+ *  as reverse_row_scalar; no special vector alignment required.
+ */
+template<bool Accumulate>
+inline void reverse_row_neon(std::span<const double> weights,
+                             std::span<const double> input, double delta,
+                             std::span<double> gradient,
+                             std::span<double> previous) {
+    const auto delta_vector = vdupq_n_f64(delta);
+    std::size_t offset = 0u;
+    for (; weights.size() - offset >= 2u; offset += 2u) {
+        auto derivatives = vmulq_f64(delta_vector, vld1q_f64(input.data() + offset));
+        if (!neon_all_finite(derivatives))
+            throw std::overflow_error("Non-finite neural gradient product");
+
+        if constexpr (Accumulate) {
+            derivatives = vfmaq_f64(vld1q_f64(gradient.data() + offset),
+                                    vdupq_n_f64(1.0), derivatives);
+            if (!neon_all_finite(derivatives))
+                throw std::overflow_error("Non-finite neural arithmetic result");
+        }
+
+        const auto adjoints = vfmaq_f64(vld1q_f64(previous.data() + offset),
+                                        vld1q_f64(weights.data() + offset),
+                                        delta_vector);
+        if (!neon_all_finite(adjoints))
+            throw std::overflow_error("Non-finite neural arithmetic result");
+        vst1q_f64(gradient.data() + offset, derivatives);
+        vst1q_f64(previous.data() + offset, adjoints);
+    }
+    reverse_row_scalar<Accumulate>(weights.subspan(offset), input.subspan(offset),
+                                   delta, gradient.subspan(offset),
+                                   previous.subspan(offset));
+}
+
+#else
+
+// Microsoft ARM64 uses a different intrinsic header. Keep the candidate
+// unavailable there until that toolchain is explicitly implemented and tested.
+inline constexpr bool neon_available = false;
+
+/** @brief Reject explicit requests when this candidate is not compiled. */
+template<bool Accumulate>
+inline void reverse_row_neon(std::span<const double>, std::span<const double>,
+                             double, std::span<double>, std::span<double>) {
+    throw std::invalid_argument("ARM64 NEON reverse kernel unavailable in this build");
+}
+
+#endif
 
 /** @brief Selected native reverse implementation.
  *  Retain the scalar production path until candidates are qualified.

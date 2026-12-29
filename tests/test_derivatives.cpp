@@ -228,7 +228,11 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
             std::overflow_error, Kernel::reverse_row<false>(huge, zero, 2.0, reduced, adjoint));
     }
 
-    void test_portable_reverse_tile_equivalence() {
+    using ReverseRowFunction = void (*)(std::span<const double>, std::span<const double>,
+                                        double, std::span<double>, std::span<double>);
+
+    void check_reverse_candidate_equivalence(ReverseRowFunction write,
+                                             ReverseRowFunction accumulate) {
         namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
         const double eps = std::ldexp(1.0, -27);
         const double tiny = std::numeric_limits<double>::denorm_min();
@@ -248,35 +252,45 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
             const auto compare = [&]<bool Accumulate> {
                 std::vector<double> scalar_gradient(width + 2u, -1.0);
                 std::vector<double> scalar_previous(width + 2u, -0.0);
-                auto portable_gradient = scalar_gradient;
-                auto portable_previous = scalar_previous;
+                auto candidate_gradient = scalar_gradient;
+                auto candidate_previous = scalar_previous;
                 for (double delta: {1.0 - eps, -0.0, -0.5, 0.25}) {
                     Kernel::reverse_row_scalar<Accumulate>(
                         w, x, delta,
                         std::span<double>(scalar_gradient).subspan(1u, width),
                         std::span<double>(scalar_previous).subspan(1u, width));
-                    Kernel::reverse_row_portable<Accumulate>(
+                    (Accumulate ? accumulate : write)(
                         w, x, delta,
-                        std::span<double>(portable_gradient).subspan(1u, width),
-                        std::span<double>(portable_previous).subspan(1u, width));
+                        std::span<double>(candidate_gradient).subspan(1u, width),
+                        std::span<double>(candidate_previous).subspan(1u, width));
                     for (std::size_t i = 0; i < width + 2u; ++i) {
                         ARIADNE_TESTING_EXPECT_EQUAL(
                             std::bit_cast<std::uint64_t>(scalar_gradient[i]),
-                            std::bit_cast<std::uint64_t>(portable_gradient[i]));
+                            std::bit_cast<std::uint64_t>(candidate_gradient[i]));
                         ARIADNE_TESTING_EXPECT_EQUAL(
                             std::bit_cast<std::uint64_t>(scalar_previous[i]),
-                            std::bit_cast<std::uint64_t>(portable_previous[i]));
+                            std::bit_cast<std::uint64_t>(candidate_previous[i]));
                     }
                 }
             };
             compare.template operator()<false>();
             compare.template operator()<true>();
         }
+        // Force separate gradient-product rounding AND a truly fused
+        // adjoint update, on complete tiles and the scalar tail.
+        const std::vector<double> factors(9u, 1.0 + eps);
+        std::vector<double> gradient(9u, -1.0), previous(9u, -1.0);
+        accumulate(factors, factors, 1.0 - eps, gradient, previous);
+        for (std::size_t i = 0; i < factors.size(); ++i) {
+            ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(gradient[i]),
+                                         std::bit_cast<std::uint64_t>(0.0));
+            ARIADNE_TESTING_EXPECT_EQUAL(previous[i], -std::ldexp(1.0, -54));
+        }
     }
 
-    void test_portable_reverse_tile_overflow() {
-        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
-        // Exercise every lane of two complete tiles and the scalar tail.
+    void check_reverse_candidate_overflow(ReverseRowFunction write,
+                                          ReverseRowFunction accumulate) {
+        // Exercise every lane of complete tiles and the scalar tail.
         for (std::size_t bad = 0; bad < 9u; ++bad) {
             std::vector<double> weights(9u, 0.0), input(9u, 0.0);
             std::vector<double> gradient(9u, 0.0), previous(9u, 0.0);
@@ -285,17 +299,17 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
             // Overflow in the product must not be hidden by reduction.
             ARIADNE_TESTING_EXPECT_THROWS(
                 std::overflow_error,
-                Kernel::reverse_row_portable<true>(weights, input, 2.0, gradient, previous));
+                accumulate(weights, input, 2.0, gradient, previous));
             ARIADNE_TESTING_EXPECT_THROWS(
                 std::overflow_error,
-                Kernel::reverse_row_portable<false>(weights, input, 2.0, gradient, previous));
+                write(weights, input, 2.0, gradient, previous));
             // Finite product but nonfinite accumulated gradient.
             gradient.assign(9u, 0.0);
             previous.assign(9u, 0.0);
             gradient[bad] = 1e308;
             ARIADNE_TESTING_EXPECT_THROWS(
                 std::overflow_error,
-                Kernel::reverse_row_portable<true>(weights, input, 1.0, gradient, previous));
+                accumulate(weights, input, 1.0, gradient, previous));
             // Finite gradient but nonfinite previous adjoint.
             input.assign(9u, 0.0);
             gradient.assign(9u, 0.0);
@@ -303,7 +317,33 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
             weights[bad] = 1e308;
             ARIADNE_TESTING_EXPECT_THROWS(
                 std::overflow_error,
-                Kernel::reverse_row_portable<false>(weights, input, 2.0, gradient, previous));
+                write(weights, input, 2.0, gradient, previous));
+        }
+    }
+
+    void test_portable_reverse_tile_equivalence() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        check_reverse_candidate_equivalence(Kernel::reverse_row_portable<false>,
+                                            Kernel::reverse_row_portable<true>);
+    }
+
+    void test_portable_reverse_tile_overflow() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        check_reverse_candidate_overflow(Kernel::reverse_row_portable<false>,
+                                         Kernel::reverse_row_portable<true>);
+    }
+
+    void test_neon_reverse_tile() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        if constexpr (Kernel::neon_available) {
+            check_reverse_candidate_equivalence(Kernel::reverse_row_neon<false>,
+                                                Kernel::reverse_row_neon<true>);
+            check_reverse_candidate_overflow(Kernel::reverse_row_neon<false>,
+                                             Kernel::reverse_row_neon<true>);
+        } else {
+            // An unsupported explicit candidate must not silently run scalar.
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::invalid_argument, Kernel::reverse_row_neon<false>({}, {}, 0.0, {}, {}));
         }
     }
 
@@ -417,6 +457,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_checked_dense_row_primitives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_portable_reverse_tile_equivalence);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_portable_reverse_tile_overflow);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_neon_reverse_tile);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);

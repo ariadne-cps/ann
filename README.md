@@ -339,8 +339,8 @@ settings across revisions. CI builds the executable but does not measure it.
 ### Native portable reverse microkernel (E5)
 
 The hot-row benchmark can select a reverse implementation independently of
-the production choice: `--reverse-kernel selected` (default), `scalar` or
-`portable`. The affine row workload and CSV columns are unchanged; the
+the production choice: `--reverse-kernel selected` (default), `scalar`,
+`portable` or `neon` when compiled for AArch64 with ACLE NEON support. The affine row workload and CSV columns are unchanged; the
 selected reverse implementation is reported on stderr. The portable
 candidate uses four independent feature lanes and the scalar remainder.
 It is not enabled for engine calls pending qualification. For example:
@@ -353,3 +353,15 @@ It is not enabled for engine calls pending qualification. For example:
 Compare equal workloads in repeated alternating process order; retain
 stderr and executable identity. Short-width variability requires separate
 investigation; do not infer SIMD instruction use from source tiling.
+
+The explicit NEON candidate uses two binary64 feature lanes, checked
+vector products and fused multiply-add, and a scalar odd-width tail.
+It is initially available on ACLE AArch64 builds (AppleClang, Clang,
+GCC with NEON); Microsoft ARM64 remains on the existing portable/scalar
+paths pending explicit support for its intrinsic header. An unavailable
+`--reverse-kernel neon` request is rejected, never silently replaced.
+The production engine still selects the scalar reference.
+
+```sh
+./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --reverse-kernel neon --width 127 --iterations 4096 --warmups 3 --samples 11
+```

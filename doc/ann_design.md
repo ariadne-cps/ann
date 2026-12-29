@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | In progress: E5a scalar oracle and portable four-feature candidate implemented; ISA candidates, dispatch and local qualification pending |
+| E5 | Portable and SIMD microkernels | E5a CI green; E5b ACLE AArch64 NEON reverse candidate implemented; x86, forward, dispatch and local qualification pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -2541,3 +2541,49 @@ architecture/toolchain support and bitwise/error comparison to
 the scalar oracle. Local qualification remains planned after
 the ISA candidates and forward work; no change to default engine
 selection in E5a.
+
+### E5b explicit AArch64 NEON reverse candidate (2026-12-29)
+
+Implement reverse_row_neon at the existing private DenseKernel boundary
+with float64x2_t vectors (128-bit, two independent binary64 features).
+Use vmulq_f64 for the separately rounded parameter derivative and
+vfmaq_f64 for the optional original gradient reduction and adjoint
+FMA. Check each vector phase for finiteness via ordered absolute
+comparison against DBL_MAX and minimum of the integer mask. No
+floating-point horizontal reduction, reassociation, change of rounding
+order within a lane, skipped overflow check, allocation or packing.
+Handle an odd final feature with reverse_row_scalar; no extra alignment
+precondition. An error in either lane fails the operation; independent
+lane ordering may change the first diagnostic, not success/failure.
+Production reverse_row still selects the scalar reference.
+
+Check the intrinsic signatures and A64 instruction mappings (FMUL,
+FMLA, FACGE, UMINV) against the Arm Neon Intrinsics Reference, revision
+ad4d77f, and availability macros against Arm C Language Extensions
+(https://arm-software.github.io/acle/main/acle.html). Cite the
+vendor reference in the implementation and references.bib in addition
+to the existing BLAS and reverse AD literature. Use the ACLE
+arm_neon.h path only when __aarch64__ and __ARM_NEON are defined,
+excluding _MSC_VER. Microsoft documents a different arm64_neon.h
+header (https://learn.microsoft.com/en-us/cpp/intrinsics/arm64-intrinsics);
+do not assume its exact intrinsic compatibility. Windows ARM64 keeps
+the scalar/portable candidates and native engine, with explicit NEON
+support deferred until validated on that toolchain. This is a
+candidate availability limitation, not an external backend or loss
+of functional platform support. Explicit unavailable NEON calls
+and benchmark selections throw invalid_argument, not silent fallback.
+
+Reuse one set of bitwise and overflow checks for portable and NEON
+candidates, covering empty/odd widths, offset spans, signed zeros,
+subnormals, finite extremes, repeated accumulations and all lanes
+including the tail. Add a direct case requiring a separately rounded
+gradient product and a fused adjoint with residual -2^-54; checks
+also apply to the portable candidate. On unavailable builds exercise
+explicit rejection. Benchmark --reverse-kernel neon chooses the
+candidate outside the timed loop, retaining the workload, CSV and
+stderr identification of the existing benchmark. No performance
+execution in CI; generated assembly and measured benefit remain
+unverified. E5c x86 candidate next, then E5d forward independent
+accumulators and E5e comparative selection and qualification.
+E5a has all 18 available CI checks successful at the inspected
+parent; Format not returned. E5b implementation CI pending.

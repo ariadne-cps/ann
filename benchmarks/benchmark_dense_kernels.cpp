@@ -44,7 +44,7 @@ using namespace Ariadne;
 namespace Bench = Ariadne::Benchmarking;
 namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
 
-enum class ReverseImplementation { Selected, Scalar, Portable };
+enum class ReverseImplementation { Selected, Scalar, Portable, Neon };
 
 struct Options {
     unsigned width = 0u;
@@ -114,6 +114,8 @@ void run(std::size_t width, const Bench::Runner& runner, const Options& options)
             const double delta = coefficient(n);
             if constexpr (Implementation == ReverseImplementation::Portable)
                 Kernel::reverse_row_portable<Accumulate>(weights, input, delta, gradient, previous);
+            else if constexpr (Implementation == ReverseImplementation::Neon)
+                Kernel::reverse_row_neon<Accumulate>(weights, input, delta, gradient, previous);
             else if constexpr (Implementation == ReverseImplementation::Scalar)
                 Kernel::reverse_row_scalar<Accumulate>(weights, input, delta, gradient, previous);
             else
@@ -151,6 +153,9 @@ void run(std::size_t width, const Bench::Runner& runner, const Options& options)
         case ReverseImplementation::Portable:
             report_reverse.template operator()<ReverseImplementation::Portable>();
             break;
+        case ReverseImplementation::Neon:
+            report_reverse.template operator()<ReverseImplementation::Neon>();
+            break;
         default:
             throw std::invalid_argument("Unknown reverse implementation");
     }
@@ -186,7 +191,7 @@ int main(int argc, const char* argv[]) {
                 return [&options, n] { options.iterations = n; };
             }));
         parsers.append(make_valued_argument_parser(
-            "", "reverse-kernel", "Reverse implementation: selected, scalar, portable",
+            "", "reverse-kernel", "Reverse implementation: selected, scalar, portable, neon (when available)",
             [&options](const String& value) -> VoidFunction {
                 const std::string name(value);
                 if (name == "selected")
@@ -195,6 +200,11 @@ int main(int argc, const char* argv[]) {
                     return [&options] { options.implementation = ReverseImplementation::Scalar; };
                 if (name == "portable")
                     return [&options] { options.implementation = ReverseImplementation::Portable; };
+                if (name == "neon") {
+                    if (!Kernel::neon_available)
+                        throw std::invalid_argument("ARM64 NEON reverse kernel unavailable in this build");
+                    return [&options] { options.implementation = ReverseImplementation::Neon; };
+                }
                 throw std::invalid_argument("unknown reverse implementation");
             }));
         Bench::CommandLine cli;
@@ -206,7 +216,9 @@ int main(int argc, const char* argv[]) {
         if (ThreadManager::instance().concurrency() != 0u)
             throw std::invalid_argument("Sequential kernel benchmark: use --concurrency 0");
 
-        const char* implementation = options.implementation == ReverseImplementation::Portable
+        const char* implementation = options.implementation == ReverseImplementation::Neon
+                                         ? "neon" :
+                                     options.implementation == ReverseImplementation::Portable
                                          ? "portable" :
                                      options.implementation == ReverseImplementation::Scalar
                                          ? "scalar" : "selected";
