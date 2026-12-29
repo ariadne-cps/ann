@@ -451,3 +451,61 @@ the original affine_row control. For example:
 ```
 
 These are experimental controls, not yet selected production kernels.
+
+### Targeted x86 scalar-FMA control and engine qualification (E5e3c)
+
+The x86 control campaign compares baseline scalar, guarded scalar
+hardware FMA and packed AVX+FMA on identical feature widths and
+forward output counts 1..4. Run only on a native x86-64 Linux/macOS
+GCC or Clang Release build with AVX+FMA support; no global ISA flags.
+
+```sh
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build-release --parallel --target benchmark_dense_kernels
+python3 benchmarks/run_x86_fma_control.py --build-dir build-release --output ann-e5-x86-fma-control
+tar -czf ann-e5-x86-fma-control.tar.gz ann-e5-x86-fma-control
+```
+
+Six balanced launch-order rounds, seven feature widths, four forward
+output counts and reverse write/accumulate. Preflight results are not
+timing observations. The manifest records binary/compiler/host identity,
+commands, raw CSV and stderr, and disassembly of the measured executable.
+All launches are retained, including slow ones. Compare paired ratios
+within host, width, output count and operation. This campaign is
+complementary to, not a replacement for, the earlier full E5e2 sweep.
+
+For end-to-end dispatch qualification, use two clean worktrees at
+the E3 scalar reference and the current E5 revision. E3 runtime SHA
+54140748c435c0c85250be990f59247a9e08d11d; E5 runtime/dispatch
+revision at this plan update: d822fbad7d485e58490265d002bd9428d606201c.
+The E3 worktree intentionally has no dense-kernel benchmark target.
+
+```sh
+git worktree add --detach ../ann-e3 54140748c435c0c85250be990f59247a9e08d11d
+git worktree add --detach ../ann-e5 d822fbad7d485e58490265d002bd9428d606201c
+
+for dir in ../ann-e3 ../ann-e5; do
+    cmake -S "$dir" -B "$dir/build-release" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --build "$dir/build-release" --parallel --target benchmark_engine
+done
+
+for trial in 1 2 3; do
+    if [ "$trial" = 2 ]; then variants="ann-e5 ann-e3"; else variants="ann-e3 ann-e5"; fi
+    for variant in $variants; do
+        dir="../$variant"
+        python3 "$dir/benchmarks/run_engine_baseline.py" \
+            --build-dir "$dir/build-release" \
+            --output "ann-e5-engine-$variant-$trial" --fixed-work
+    done
+done
+```
+
+Run the same procedure independently on M2 Ultra and the x86
+workstation, preserving separate archives and host-local baselines.
+The E5 executable uses the architecture dispatch qualified by E5e2.
+The x86 scalar-FMA control campaign is separate because the production
+selector does not yet choose scalar-FMA for small output counts.
+No cross-host absolute timing comparison. Benchmark only locally,
+never in CI. Inspect the engine executable's actual disassembly as
+well as the microkernel executable before declaring E5 qualified.

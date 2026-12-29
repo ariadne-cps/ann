@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | E5e3a scalar FMA control implemented; E5e3b provisional ARM/AVX dispatch integrated in engine; E5e3c end-to-end qualification and scalar-FMA control measurement pending |
+| E5 | Portable and SIMD microkernels | E5e3a/b implemented; all 18 CI checks green including Windows MSVC; E5e3c1 x86 FMA-control collector and E5e3c2 engine qualification commands ready; local evidence pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -2991,3 +2991,56 @@ short/single-output and Jacobian controls; separately measure x86
 scalar-fma vs scalar vs AVX+FMA for output counts 1..4 and odd
 widths, inspect engine machine code and adjust only evidence-backed
 thresholds. No benchmarks in CI and no speedup claimed yet.
+
+### E5e3c targeted scalar-FMA and end-to-end qualification harness (2026-12-29)
+
+All 18 checks at d822fbad7d485e58490265d002bd9428d606201c are
+green, including Windows 2025 x86 MSVC Debug/Release and Windows 11
+ARM MSVC Debug/Release. The C4100 width warning was fixed with an
+explicit void cast in the scalar fallback selector. No Format check
+was returned. This restores the full functional platform baseline;
+the previous four Windows failures had the same unused-parameter
+cause, not an ISA or numerical failure.
+
+Add run_x86_fma_control.py as a local-only, standard-library
+collector. Require clean Release x86-64 Linux/macOS GCC/Clang,
+AVX+FMA runtime support, compile_commands and actual benchmark
+executable. Compare scalar, scalar-fma and avx-fma in six balanced
+permutations. Seven widths (1,3,8,16,31,64,127), four forward output
+counts (1..4), and reverse write/accumulate; 11 samples and five
+warmups by default, 8192 iterations at widths <=16 and 4096 otherwise.
+The campaign has 6*(7*4*3 + 7*3)=630 measured processes, plus nine
+preflight processes (each candidate reverse and forward at output
+counts one/four). All exact commands, settings, per-process return
+codes, stdout/stderr, CSV coverage, finite timing statistics, checkout,
+dependency pins, compiler, CMake config, hardware, executable and
+collector hashes are retained. The disassembly is generated from the
+exact measured executable before timing and hashed. Do not remove slow
+launches; compare paired scalar/FMA/AVX ratios per operation, width,
+output count and round. Preflight timings are excluded. This isolates
+the contribution of hardware scalar FMA and exposes the AVX tail cost
+for single/two/three-output layers. It does not by itself qualify the
+engine dispatch or a different compiler/CPU.
+
+E5e3c engine comparison uses E3 code 54140748c435c0c85250be990f59247a9e08d11d
+as the pre-dispatch scalar reference and E5 revision
+d822fbad7d485e58490265d002bd9428d606201c. Build separate clean
+Release worktrees with matching CMake configuration, compiler and
+host; run existing run_engine_baseline.py fixed-work plus epoch/
+time-to-target scenarios in three alternating paired trials. Both
+M2 Ultra and x86 workstation are required; do not compare absolute
+times across machines. Include short/single-output networks,
+batch VJP, input Jacobian, training and convergence, and inspect
+the actual engine executable disassembly. On x86, scalar-fma remains
+an experimental benchmark control; do not enable it in production
+until its paired small-layer results justify a shape policy.
+If the scalar-FMA control changes the choice, revise dispatch in a
+separate implementation increment before final qualification.
+The earlier E5e2 microkernel sweeps are sufficient and need not be
+repeated. Keep E6 gated on successful E5 end-to-end qualification.
+No performance execution in CI.
+
+The current main fix d822fba has all 18 available CI checks green.
+This commit adds only the local collector and documentation; no
+engine code changes and no performance claims. Format remains
+unreported.
