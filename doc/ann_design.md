@@ -1132,3 +1132,124 @@ The existing serialized manifest format identifier `ariadne-neural`,
 SHA-256 domain separators (including `ariadne-neural-model`) and training
 checkpoint identifiers are preserved byte-for-byte for compatibility.
 Historical entries above describe their original state at the time.
+
+
+## M9 native CPU efficiency and scalability campaign (2026-12-29)
+
+This section supersedes earlier proposals for external CPU execution backends.
+NativeCpu is a production engine, not merely a reference implementation.
+No external CPU BLAS, Eigen, LibTorch, MLX or oneDNN execution dependency or
+silent fallback is permitted. External execution backends are optional and
+exclusively for GPU/NPU acceleration. External CPU libraries may be used in
+separate experimental comparisons, never as production dependencies.
+
+### Baseline and contracts
+
+At baseline 6526e4ea651cdb8ffc757c78ed45fe026c47c634, training and batch inference are sequential.
+Training evaluates predictions before invoking reverse mode, which recomputes
+forward traces. Reverse mode allocates per-sample parameter gradients and
+computes input gradients even when training does not need them. Input Jacobians
+repeat forward evaluation per output. These are source observations, not measured
+bottleneck rankings. Preserve binary64, canonical parameter layout, frozen
+snapshots, checkpoint compatibility, loss/reduction semantics, activation
+derivative conventions, finite-arithmetic checks and transactional failed-step
+behavior. Any change in floating-point accumulation order requires explicit
+numerical qualification; do not silently enable fast-math.
+
+Use shared forward/backward operators, contiguous internal batch views,
+reusable workspaces, selective derivative requests and direct accumulation.
+Keep public API compatibility where feasible. Separate execution planning,
+neural operators, native matrix/vector primitives and architecture-specific
+microkernels. Use Ariadne Threading for concurrency budgets and deterministic
+fixed-block reductions; avoid nested oversubscription. Bound scratch memory,
+especially for large parameter counts and worker counts. Select GEMV, small
+rectangular GEMM or blocked GEMM according to measured shape-dependent costs.
+Retain portable C++20 kernels; evaluate NEON and AVX2/FMA, then AVX-512 or
+other ISA extensions only where justified. Dispatch safely on supported CPUs.
+
+### Scientific attribution (mandatory)
+
+Every nontrivial adopted method must be attributed in Doxygen at its actual
+implementation site (function, class or module as appropriate), including
+existing algorithms when touched and a systematic retrospective audit before
+campaign closure. Use @cite with a shared BibTeX bibliography and configure
+CITE_BIB_FILES when establishing Doxygen generation. Verify authors, title,
+publication and DOI or stable primary-source identifier before adding entries.
+Distinguish faithful implementations, adaptations and original contributions.
+Design-document citations alone do not satisfy this requirement.
+
+Literature investigation targets (verify primary bibliographic records before
+implementation): Goto and van de Geijn on high-performance matrix multiplication;
+BLIS on portable microkernel decomposition; Smith et al. on many-threaded
+matrix multiplication; LIBXSMM on small matrix kernels; GEMMFIP on fused
+packing. Study register/cache blocking, packing amortization, rectangular
+kernels, vectorized activations and deterministic parallel reductions.
+Do not copy third-party code without license review.
+
+### E0 benchmark design
+
+Keep benchmark_optimizers as a convergence/optimizer comparison; its repeated
+linear-target mini-batch is not a representative scalability workload.
+Add separate engine benchmarks using the existing Benchmarking infrastructure.
+Initial proposed shapes (input, hidden layers, output) are:
+
+| Workload proxy | Shape |
+|---|---|
+| Pendulum | 2-32-32-1 |
+| Cart-pole | 4-64-64-1 |
+| Manipulator | 12-128-128-6 |
+| Quadrotor | 12-128-128-128-4 |
+| Multidimensional control | 32-256-256-256-8 |
+| Stress (not claimed representative) | 64-512-512-512-16 |
+
+These are provisional proxies, not validated controller specifications.
+Include nonlinear bounded teacher policies, independent training/validation
+samples and state-domain coverage; later add documented trajectory-derived
+datasets and scalar Lyapunov/barrier candidates with input derivatives.
+System-level synthesis and verification remain downstream; do not add a
+production dependency on System or Reasoning.
+
+Sweep batch sizes 1,16,64,256,1024,4096; dataset sizes 1k through 1M;
+effective workers 1,2,4,8,16 and available maximum; depth, width, activation,
+optimizer and frozen-layer fraction in targeted rather than Cartesian sweeps.
+Record actual parameter count, worker count, seed, data generation, shapes,
+precision and optimizer settings. Measure single inference latency (including
+tail percentiles), batch throughput, VJP/Jacobian, training step/epoch,
+time-to-target on held-out data, success rate, peak memory and allocation
+counts where available. Separate microkernel, operator and end-to-end costs.
+Use identical initial snapshots and work for OLD/NEW comparisons, warmups,
+repeated paired trials and numerical checks outside timed regions except
+where evaluation is part of the defined workload. Report failed convergence
+rather than discarding it. Record hardware, compiler, flags and executable
+identity. Maintainer runs Release performance measurements locally, not in CI;
+CI compiles benchmarks and qualifies correctness. Keep tabular output unwrapped
+and capture stdout/stderr. Compare external references separately at matched
+precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
+
+### Roadmap
+
+| Phase | Deliverable | Status |
+|---|---|---|
+| E0 | Benchmark suite, baseline and profiling | Design recorded; implementation pending |
+| E1 | Reuse forward trace during training | Planned |
+| E2 | Reusable workspaces and contiguous layouts | Planned |
+| E3 | Selective backpropagation and direct gradient accumulation | Planned |
+| E4 | Shared native matrix/vector primitives | Planned |
+| E5 | Portable and SIMD microkernels | Planned |
+| E6 | Cache blocking, packing and shape dispatch | Planned |
+| E7 | Operator fusion and activation optimization | Planned |
+| E8 | Threading and bounded deterministic reductions | Planned |
+| E9 | Inference, VJP and Jacobian optimization | Planned |
+| E10 | Dataset and training-loop scalability | Planned |
+| E11 | Matched external experimental comparisons | Planned |
+| E12 | Qualification, attribution audit and cleanup | Planned |
+
+Update this master in the same commit as every non-pure-fix increment.
+Record implementation scope, evidence, remaining limitations and qualification
+status; never claim measured speedups or green CI without evidence.
+
+### Campaign journal
+
+- 2026-12-29: E0 design policy and workload matrix recorded. No runtime or
+  benchmark implementation changes in this increment. Baseline timings and
+  primary-source bibliography verification remain pending.
