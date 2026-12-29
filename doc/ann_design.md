@@ -1457,3 +1457,39 @@ parallel scaling or comparisons with external engines. Preserve
 these medians for matched OLD/NEW runs; repeat paired measurements
 on the same hardware before drawing causal speedup conclusions.
 No runtime implementation change in this evidence update.
+
+### E0 local evidence collector and profiling protocol
+
+Added benchmarks/run_engine_baseline.py (Python 3.11 standard library,
+maintainer-only) to collect checkout and direct dependency identities,
+executable SHA-256, CMake configuration, available compiler and hardware
+metadata and available ANN compilation commands. Separate CSV stdout from
+diagnostic stderr; refuse an existing output directory, dirty tracked
+checkout or non-Release configuration, retain exit codes and check
+identity again at completion. The script cannot prove a pre-existing
+binary came from the recorded checkout, so explicitly rebuild first.
+The optional fixed-work sweep repeats the previous parameters. Default
+new cases: five fixed epochs, 1024 training states, 256 held-out states,
+pendulum B16, cartpole B64, quadrotor B64; exploratory pendulum B64 target
+0.001 with a 20-epoch budget. All use seed 42, one effective worker and
+three measured trials with one warm-up (except the optional fixed-work
+sweep, seven trials/two warm-ups). These are selected initial cases,
+not an exhaustive workload matrix or convergence target qualification.
+
+Documented independent allocation profiling using macOS Instruments
+Allocations and Linux heaptrack. Record allocation counts and requested
+bytes by stack, not misleading per-trial quotients of process-wide totals.
+Run CPU sampling separately. No global allocator interception, production
+dependency, CI performance run or runtime numerical change. Profiled
+timings are not baseline timings. No claim that allocation profiling
+has been executed yet. Tool usage checked against the xctrace manual
+and the upstream heaptrack documentation.
+
+Collector smoke-tested with a temporary Git repository, synthetic Release
+cache and dummy executable: five successful runs, separate stdout/stderr,
+manifest completion, refusal of existing output directory and preservation
+of a nonzero exit code. This does not qualify execution against the actual
+ANN engine or Instruments/heaptrack. Prior tip 31aab8065675fd4cdc70b6d422e36ad2424ddf35
+had 13 successful and five pending available checks, no known failures
+and Format absent at inspection. Local profiling results and actual epoch
+baseline remain the E0 evidence gates before E1.

@@ -219,3 +219,58 @@ on some platforms. Keep stderr separate from stdout if consuming strict CSV.
 Record checkout SHA, executable hash, compiler, flags and hardware. Compare
 the same work and seeds before and after each optimization; do not infer
 speedups from CI runners.
+
+### E0 reproducible local campaign and allocation profiling
+
+With Python 3.11+ (standard library only), collect a manifest and separate
+timing CSV and diagnostic stderr files. Rebuild first; the script checks
+the checkout and executable identity but cannot prove a binary was built
+from that checkout. Use a single-configuration Release build.
+
+```sh
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build-release --parallel --target benchmark_engine
+python3 benchmarks/run_engine_baseline.py --output ann-e0-evidence --fixed-work
+```
+
+Omit --fixed-work to run only the new epoch and time-to-target cases.
+The exploratory epoch campaign uses five epochs on 1024 training states
+and a separate 256-state validation set, on pendulum (batch 16), cartpole
+(batch 64) and quadrotor (batch 64); the pendulum time-to-target case
+uses batch 64, target 0.001 and a 20-epoch budget. Failure to reach the
+target is a valid censored result. These selections are an initial
+subset, not the complete scalability matrix. The script refuses an
+existing output directory and preserves failed-run diagnostics. Review
+the manifest for local paths before sharing it.
+
+Profile allocations in a separate run, not as timing evidence. Do not
+replace global new/delete or add allocator hooks to the production engine.
+On macOS with full Xcode, check that the Allocations template is available
+(`xcrun xctrace list templates`) and record a single selected operation:
+
+```sh
+xcrun xctrace record --template Allocations --output ann-quadrotor-allocations.trace --launch -- \
+    "$PWD/build-release/benchmarks/benchmark_engine" --shape quadrotor --batch-size 64 \
+    --operation train_step --concurrency 0 --warmups 0 --samples 11
+```
+
+Inspect the Allocations trace in Instruments, including allocation counts,
+total requested bytes and call stacks. For CPU sampling use Time Profiler
+with a longer workload (e.g. train_epochs), in a separate trace.
+On Linux, use the optional local heaptrack tool:
+
+```sh
+heaptrack ./build-release/benchmarks/benchmark_engine --shape quadrotor --batch-size 64 \
+    --operation train_step --concurrency 0 --warmups 0 --samples 11
+```
+
+Run heaptrack_print on the generated profile to inspect allocation call
+counts, temporary allocations and peak consumers. See
+https://github.com/KDE/heaptrack and the local xctrace manual.
+Repeat with infer_batch and batch_vjp, matching the shape, batch and trial
+count. Profiled processes include setup, resets and verification; classify
+allocation stacks by caller and do not divide the process total by trial
+count as if it represented pure kernel allocations. Keep symbolized traces
+or use a separate optimized build with debug information if necessary.
+Record profiler version and build identity separately. Neither profiler
+nor the collection script is a production or CI dependency.
