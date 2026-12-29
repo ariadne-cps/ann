@@ -1360,3 +1360,22 @@ replay verification; isolate a shape/batch in a fresh process for comparisons.
 It is not a per-operation allocation count or a kernel workspace measurement.
 Allocation profiling and platform-specific memory extensions remain open.
 No runtime changes. New CI and local execution remain unverified.
+
+### E0 isolated operations and timing distributions
+
+Use the pinned Benchmarking Runner's warm-up policy directly rather than
+repeating one-sample runs; preparation and replay checks remain outside
+timing. Retain the median CSV column and append minimum, maximum, MAD,
+nearest-rank p95, sample count, warm-up count and effective workers (one
+for this sequential engine). The default five samples do not establish
+a reliable tail-latency estimate; use more samples for latency campaigns.
+An explicit --operation requires a named shape and batch size and rejects
+incompatible single-sample or epoch/target options. It executes only the
+selected measured operation, enabling fresh-process profiling and RSS
+comparisons. Common setup (including sessions, inputs and cotangents) and
+verification still contribute to peak RSS; it is not isolated workspace
+memory or an allocation count. No new numerical algorithm or production
+dependency is introduced. README documents local Release baseline commands.
+Parent b7c2272028a8e5630d1719af4a35991986fa0e4e had 18 successful available
+checks across Ubuntu, macOS, Windows, coverage and sanitizers; Format was
+not returned. This increment requires build and local benchmark verification.

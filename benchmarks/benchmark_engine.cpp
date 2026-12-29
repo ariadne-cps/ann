@@ -80,10 +80,11 @@ struct Options {
     double target_loss = 0.0;
     std::uint64_t seed = 42u;
     std::string shape;
+    std::string operation;
 };
 
 void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
-         const Options& selection, unsigned warmups) {
+         const Options& selection) {
     std::vector<NeuralDenseLayerSpec> layers;
     for (std::size_t i = 0; i < shape.depth; ++i)
         layers.push_back({shape.width, NeuralActivation::Tanh});
@@ -104,15 +105,15 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
     options.kind = NeuralOptimizerKind::AdamW;
     NeuralTrainingSession trainer(initial, options);
     const auto report = [&](const char* operation, auto work, auto prepare, auto verify) {
-        Bench::Samples times;
-        for (unsigned trial = 0; trial < selection.samples + warmups; ++trial) {
-            const auto measured = runner.run(operation, 1u, prepare, work, verify);
-            if (trial >= warmups)
-                times.add(measured.values().at(0u));
-        }
+        if (!selection.operation.empty() && selection.operation != operation)
+            return;
+        const auto times = runner.run(operation, selection.samples, prepare, work, verify);
+        const auto statistics = Bench::summarize(times);
         std::cout << shape.name << ',' << initial.network().parameter_count()
                   << ',' << batch << ',' << selection.seed << ',' << operation << ','
-                  << Bench::summarize(times).median << '\n';
+                  << statistics.median << ',' << statistics.minimum << ','
+                  << statistics.maximum << ',' << statistics.mad << ',' << statistics.p95
+                  << ',' << statistics.count << ',' << runner.warmups() << ",1\n";
     };
     std::vector<std::vector<double>> result;
     report("infer_batch", [&] { result = execution.infer_batch(inputs); Bench::keep_alive(result); },
@@ -163,7 +164,9 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                if (trainer.steps() != 1u || !std::isfinite(loss))
                    throw std::runtime_error("invalid training result");
            });
-    if (selection.epochs != 0u) {
+    if (selection.epochs != 0u && (selection.operation.empty() ||
+                                   selection.operation == "train_epochs" ||
+                                   selection.operation == "time_to_target")) {
         // Independent pseudorandom streams for training and held-out states.
         const auto dataset = [&](std::size_t count, std::uint64_t seed) {
             std::mt19937_64 random(seed);
@@ -274,6 +277,16 @@ int main(int argc, const char* argv[]) {
                 return [&selection, name] { selection.shape = name; };
             }));
         parsers.append(make_valued_argument_parser(
+            "", "operation", "One operation (requires shape and batch size): infer_batch, infer_single, input_jacobian, batch_vjp, train_step, train_epochs, time_to_target",
+            [&selection](const String& value) -> VoidFunction {
+                const std::string name(value);
+                if (name != "infer_batch" && name != "infer_single" && name != "input_jacobian" &&
+                    name != "batch_vjp" && name != "train_step" && name != "train_epochs" &&
+                    name != "time_to_target")
+                    throw std::invalid_argument("unknown benchmark operation");
+                return [&selection, name] { selection.operation = name; };
+            }));
+        parsers.append(make_valued_argument_parser(
             "", "epochs", "Optional fixed-epoch campaign (1..1000)",
             [&selection](const String& value) -> VoidFunction {
                 const auto n = Bench::parse_unsigned<unsigned>(value);
@@ -309,10 +322,21 @@ int main(int argc, const char* argv[]) {
             throw std::invalid_argument("Sequential baseline: use --concurrency 0");
         if (selection.target_loss > 0.0 && selection.epochs == 0u)
             throw std::invalid_argument("target loss requires an epoch budget");
-        const Bench::Runner runner(0u, 1u);
+        if (!selection.operation.empty()) {
+            if (selection.shape.empty() || selection.batch == 0u)
+                throw std::invalid_argument("operation selection requires shape and batch size");
+            if ((selection.operation == "infer_single" || selection.operation == "input_jacobian") &&
+                selection.batch != 1u)
+                throw std::invalid_argument("single inference and Jacobian require batch size one");
+            const bool epoch_operation = selection.operation == "train_epochs" || selection.operation == "time_to_target";
+            if (epoch_operation != (selection.epochs != 0u) ||
+                (selection.operation == "time_to_target") != (selection.target_loss > 0.0))
+                throw std::invalid_argument("operation and epoch/target options do not match");
+        }
+        const Bench::Runner runner(cli.warmups(), 1u);
         std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
         std::cerr << std::setprecision(std::numeric_limits<double>::max_digits10);
-        std::cout << "shape,parameters,batch,seed,operation,median_ns\n";
+        std::cout << "shape,parameters,batch,seed,operation,median_ns,min_ns,max_ns,mad_ns,p95_ns,samples,warmups,workers\n";
         const Shape shapes[] = {
             {"pendulum", 2u, 32u, 2u, 1u},
             {"cartpole", 4u, 64u, 2u, 1u},
@@ -327,11 +351,11 @@ int main(int argc, const char* argv[]) {
                 continue;
             matched = true;
             if (selection.batch != 0u) {
-                run(shape, selection.batch, runner, selection, cli.warmups());
+                run(shape, selection.batch, runner, selection);
             } else {
                 for (std::size_t batch: {1u, 16u, 64u, 256u})
                     if (std::string(shape.name) != "stress" || batch <= 64u)
-                        run(shape, batch, runner, selection, cli.warmups());
+                        run(shape, batch, runner, selection);
             }
         }
         if (!matched)

@@ -184,3 +184,38 @@ Arguments, `--help`, logging and `--concurrency` are handled by Ariadne's
 only `--concurrency 0` is accepted. A lightweight Debug CI smoke test
 checks the benchmark without imposing timing or convergence thresholds.
 For meaningful comparisons record compiler, build flags and hardware.
+
+### Native engine baseline (E0)
+
+Build the separate engine benchmark in Release mode and run it locally:
+
+```sh
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+cmake --build build-release --parallel --target benchmark_engine
+./build-release/benchmarks/benchmark_engine --concurrency 0 --warmups 2 --samples 7 2>&1 | tee ann-engine-baseline.csv
+```
+
+The default sweep covers controller-shaped synthetic workloads; it is not
+a closed-loop controller qualification. Timing rows report nanoseconds
+(median, minimum, maximum, MAD and nearest-rank p95), trial and warm-up
+counts and effective workers. Small sample counts are not reliable estimates
+of tail latency. The engine is sequential (one effective worker).
+
+For fresh-process profiling of a specific operation, select shape and batch:
+
+```sh
+./build-release/benchmarks/benchmark_engine --shape quadrotor --batch-size 64 --operation train_step --concurrency 0 --warmups 2 --samples 11 2>&1 | tee ann-engine-quadrotor-step.csv
+./build-release/benchmarks/benchmark_engine --shape cartpole --batch-size 1 --operation infer_single --concurrency 0 --warmups 5 --samples 51 2>&1 | tee ann-engine-cartpole-latency.csv
+./build-release/benchmarks/benchmark_engine --shape pendulum --batch-size 64 --operation time_to_target --epochs 20 --dataset-size 1024 --target-loss 0.001 --concurrency 0 --warmups 1 --samples 5 2>&1 | tee ann-engine-pendulum-target.csv
+```
+
+Available operations: `infer_batch`, `infer_single`, `input_jacobian`,
+`batch_vjp`, `train_step`, `train_epochs`, `time_to_target`.
+Single inference and Jacobian require batch size one. Epoch operations
+require an epoch budget, and only time-to-target accepts a target loss.
+Validation and process peak RSS are diagnostic records on stderr, not timing
+rows. Peak RSS includes common setup and verification, and may be unavailable
+on some platforms. Keep stderr separate from stdout if consuming strict CSV.
+Record checkout SHA, executable hash, compiler, flags and hardware. Compare
+the same work and seeds before and after each optimization; do not infer
+speedups from CI runners.
