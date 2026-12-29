@@ -87,6 +87,38 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner) {
                        if (!std::isfinite(value))
                            throw std::runtime_error("nonfinite inference result");
            });
+    const auto check_vector = [](const std::vector<double>& values, std::size_t count) {
+        if (values.size() != count)
+            throw std::runtime_error("invalid derivative or inference dimension");
+        for (double value: values)
+            if (!std::isfinite(value))
+                throw std::runtime_error("nonfinite derivative or inference");
+    };
+    if (batch == 1u) {
+        std::vector<double> output;
+        report("infer_single", [&] { output = execution.infer(inputs.front()); Bench::keep_alive(output); },
+               [] {}, [&] { check_vector(output, shape.outputs); });
+        std::vector<std::vector<double>> jacobian;
+        report("input_jacobian", [&] { jacobian = execution.input_jacobian(inputs.front()); Bench::keep_alive(jacobian); },
+               [] {}, [&] {
+                   if (jacobian.size() != shape.outputs)
+                       throw std::runtime_error("invalid Jacobian rows");
+                   for (const auto& row: jacobian)
+                       check_vector(row, shape.inputs);
+               });
+    }
+    const std::vector<std::vector<double>> cotangents(batch, std::vector<double>(shape.outputs, 1.0));
+    NeuralBatchGradientResult gradients;
+    report("batch_vjp", [&] {
+        gradients = execution.differentiate_batch(inputs, cotangents, NeuralGradientReduction::Mean);
+        Bench::keep_alive(gradients);
+    }, [] {}, [&] {
+        check_vector(gradients.parameter_gradient, initial.network().parameter_count());
+        if (gradients.input_gradients.size() != batch)
+            throw std::runtime_error("invalid batch gradient rows");
+        for (const auto& row: gradients.input_gradients)
+            check_vector(row, shape.inputs);
+    });
     double loss = 0.0;
     report("train_step", [&] { loss = trainer.train_batch(inputs, targets); Bench::keep_alive(loss); },
            [&] { trainer = NeuralTrainingSession(initial, options); },
@@ -113,11 +145,13 @@ int main(int argc, const char* argv[]) {
             {"cartpole", 4u, 64u, 2u, 1u},
             {"manipulator", 12u, 128u, 2u, 6u},
             {"quadrotor", 12u, 128u, 3u, 4u},
-            {"multidimensional", 32u, 256u, 3u, 8u}
+            {"multidimensional", 32u, 256u, 3u, 8u},
+            {"stress", 64u, 512u, 3u, 16u}
         };
         for (const auto& shape: shapes)
             for (std::size_t batch: {1u, 16u, 64u, 256u})
-                run(shape, batch, runner);
+                if (std::string(shape.name) != "stress" || batch <= 64u)
+                    run(shape, batch, runner);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "benchmark_engine: " << error.what() << '\n';

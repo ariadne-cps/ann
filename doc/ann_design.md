@@ -1283,3 +1283,14 @@ Doxygen with verified primary references. Do not advance E10 ahead of E0-E9.
 
 - 2026-12-29: E0 first benchmark implementation and E10 monitoring policy.
   Published qualification and local timings remain to be established.
+
+### E0 derivative and latency baseline extension
+
+Added single-input inference and full input Jacobian timings at batch one,
+mean-reduced batch VJP timings at each batch size, and a 64-512-512-512-16
+stress shape (limited to batches 1/16/64 for this initial sweep). Check output
+shapes and finite values outside timing. The VJP measures the existing public
+API including both parameter and input gradients, not an isolated kernel.
+The preceding benchmark compiled on completed Linux/macOS jobs; Format failed
+and three Windows jobs were pending at inspection. New qualification pending.
+Configurable sweeps, independent validation and convergence remain open.
