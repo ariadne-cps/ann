@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | E5a CI green; E5b ACLE AArch64 NEON reverse candidate implemented; x86, forward, dispatch and local qualification pending |
+| E5 | Portable and SIMD microkernels | E5a green; E5b ACLE NEON 16/18 green at review; E5c AVX+FMA reverse candidate implemented; forward, dispatch and qualification pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -2587,3 +2587,63 @@ unverified. E5c x86 candidate next, then E5d forward independent
 accumulators and E5e comparative selection and qualification.
 E5a has all 18 available CI checks successful at the inspected
 parent; Format not returned. E5b implementation CI pending.
+
+### E5c explicit x86-64 AVX+FMA reverse candidate (2026-12-29)
+
+Add reverse_row_avx_fma at the existing private DenseKernel boundary.
+Four independent binary64 features per 256-bit vector, using AVX
+loads/stores and multiplication plus FMA packed double intrinsics.
+AVX2 integer operations are not needed. Check products separately
+before optional FMA(1, product, prior gradient), and check reduced
+gradient and input-adjoint FMA. Strip the sign bit and use an ordered
+comparison against DBL_MAX and movemask to reject infinities/NaNs;
+only the mask is reduced, never floating-point lanes. Scalar tail
+handles arbitrary widths. Retain all arithmetic checks and lane-local
+rounding, per-parameter sample order, per-adjoint output order and
+transactional results. No external CPU library or fast-math.
+
+Use GCC/Clang x86-64 function-specific target("avx,fma") attributes
+and a non-inlined target-specific implementation, called from a
+baseline-ISA wrapper after both __builtin_cpu_supports checks.
+Modern GCC and Clang x86 feature detection gate AVX on OS support
+for XMM/YMM state (GCC PR85100 fix and LLVM compiler-rt x86 CPU
+model). No global -mavx, -mfma or -march=native build requirement.
+Do not call the Detail implementation without the availability guard.
+Verify actual baseline and target machine code in E5e. MSVC x64
+continues to use scalar/portable paths; explicit candidate not yet
+available there, rather than assuming a global /arch option is safe.
+Plan a separately compiled MSVC ISA variant and ARM64 MSVC intrinsic
+support if platform qualification warrants them, before claiming SIMD
+parity across toolchains. Functional native support remains unchanged.
+
+Verified the packed FMA and ordered compare specifications in the
+Intel Intrinsics Guide (AVX/FMA), plus compiler target and CPU support
+documentation (https://gcc.gnu.org/onlinedocs/gcc/x86-Function-Attributes.html,
+https://gcc.gnu.org/onlinedocs/gcc/x86-Built-in-Functions.html,
+https://clang.llvm.org/docs/AttributeReference.html). Attribute at the
+implementation site via IntelIntrinsicsGuide and existing BLAS and
+reverse AD references. No new numerical method claimed.
+
+Reuse the shared bitwise equivalence and overflow suite, including
+the separately rounded product versus true fused adjoint case,
+unaligned/odd/short spans, subnormals, signed zeros and failures
+in every lane and scalar remainder. On a build or host lacking
+AVX+FMA check explicit rejection rather than pretending the optimized
+candidate was executed. Add benchmark --reverse-kernel avx-fma;
+the same row workload, exact checks and CSV schema are retained.
+The timed call includes the per-row availability guard and
+out-of-line target call; account for this overhead, especially
+at small widths. E5e should move production selection to an
+appropriate algorithmic boundary, not choose inside each feature
+loop. The default engine remains scalar pending qualification.
+
+Parent 8fc9d541a8a01f95af0da9be2d1bfefc6410e10f: 16 returned
+checks successful, Windows ARM64 Debug and Release in progress,
+no failures known or Format reported. New E5c CI not yet verified.
+E5d next: independent forward output/sample accumulators, without
+reassociation of a single dot product. E5e matched local candidate
+comparisons, generated-code inspection, dispatch and end-to-end
+qualification remain pending. ARM local measurements cannot
+qualify x86 performance; obtain x86 local evidence separately
+before enabling that optimized production selection. CI only
+functional tests/compilation; no performance execution.

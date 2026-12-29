@@ -46,6 +46,10 @@
 #include <arm_neon.h>
 #endif
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+#include <immintrin.h>
+#endif
+
 namespace Ariadne::NeuralCpu::DenseKernel {
 
 inline double finite_product(double lhs, double rhs) {
@@ -265,6 +269,108 @@ template<bool Accumulate>
 inline void reverse_row_neon(std::span<const double>, std::span<const double>,
                              double, std::span<double>, std::span<double>) {
     throw std::invalid_argument("ARM64 NEON reverse kernel unavailable in this build");
+}
+
+#endif
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+
+/** @brief Runtime AVX and FMA availability, including OS vector state.
+ *  GCC/Clang's x86 feature detector reports AVX only with OS support
+ *  for saving XMM/YMM state. Both AVX and FMA must be available.
+ *  No AVX instructions execute in this baseline-ISA entry point.
+ */
+inline bool avx_fma_available() {
+    return __builtin_cpu_supports("avx") && __builtin_cpu_supports("fma");
+}
+
+namespace Detail {
+
+/** @brief Ordered absolute comparison of four binary64 lanes.
+ *  See @cite IntelIntrinsicsGuide for the AVX comparison and mask
+ *  intrinsics. Only the comparison mask is reduced.
+ */
+__attribute__((target("avx,fma")))
+inline bool avx_all_finite(__m256d values) {
+    const auto magnitude = _mm256_andnot_pd(_mm256_set1_pd(-0.0), values);
+    const auto mask = _mm256_cmp_pd(
+        magnitude, _mm256_set1_pd(std::numeric_limits<double>::max()), _CMP_LE_OQ);
+    return _mm256_movemask_pd(mask) == 15;
+}
+
+/** @brief AVX+FMA reverse contribution over four independent features.
+ *
+ *  ANN-specific checked adaptation of the rank-one and transposed
+ *  matrix-vector operations (@cite Dongarra1988ExtendedBLAS) used in
+ *  backpropagation (@cite Rumelhart1986Backpropagation). Vector
+ *  multiplication and fused multiply-add follow @cite IntelIntrinsicsGuide.
+ *  The product is separately rounded and checked before accumulation.
+ *  Every gradient sum and adjoint is checked; no horizontal floating-point
+ *  reduction. Unaligned loads/stores and scalar remainder preserve the
+ *  reference row contract. Independent lane failures may be reported in
+ *  a different order; operation-local partial results never escape.
+ *  @pre AVX and FMA available at runtime, as checked by the entry point.
+ */
+template<bool Accumulate>
+__attribute__((target("avx,fma"), noinline))
+inline void reverse_row_avx_fma_impl(std::span<const double> weights,
+                                     std::span<const double> input, double delta,
+                                     std::span<double> gradient,
+                                     std::span<double> previous) {
+    const auto delta_vector = _mm256_set1_pd(delta);
+    std::size_t offset = 0u;
+    for (; weights.size() - offset >= 4u; offset += 4u) {
+        auto derivatives = _mm256_mul_pd(delta_vector, _mm256_loadu_pd(input.data() + offset));
+        if (!avx_all_finite(derivatives))
+            throw std::overflow_error("Non-finite neural gradient product");
+
+        if constexpr (Accumulate) {
+            derivatives = _mm256_fmadd_pd(_mm256_set1_pd(1.0), derivatives,
+                                          _mm256_loadu_pd(gradient.data() + offset));
+            if (!avx_all_finite(derivatives))
+                throw std::overflow_error("Non-finite neural arithmetic result");
+        }
+
+        const auto adjoints = _mm256_fmadd_pd(_mm256_loadu_pd(weights.data() + offset),
+                                              delta_vector,
+                                              _mm256_loadu_pd(previous.data() + offset));
+        if (!avx_all_finite(adjoints))
+            throw std::overflow_error("Non-finite neural arithmetic result");
+        _mm256_storeu_pd(gradient.data() + offset, derivatives);
+        _mm256_storeu_pd(previous.data() + offset, adjoints);
+    }
+    reverse_row_scalar<Accumulate>(weights.subspan(offset), input.subspan(offset),
+                                   delta, gradient.subspan(offset),
+                                   previous.subspan(offset));
+}
+
+} // namespace Detail
+
+/** @brief Explicit checked candidate; unavailable ISA is an error.
+ *  The target-specific function is not inlined into the baseline caller.
+ *  The runtime guard applies even when called outside the benchmark.
+ */
+template<bool Accumulate>
+inline void reverse_row_avx_fma(std::span<const double> weights,
+                                std::span<const double> input, double delta,
+                                std::span<double> gradient,
+                                std::span<double> previous) {
+    if (!avx_fma_available())
+        throw std::invalid_argument("x86 AVX+FMA reverse kernel unavailable on this CPU/OS");
+    Detail::reverse_row_avx_fma_impl<Accumulate>(weights, input, delta, gradient, previous);
+}
+
+#else
+
+// Keep MSVC baseline builds free of translation-unit-wide /arch:AVX
+// requirements. A separately compiled MSVC candidate is a future increment.
+inline constexpr bool avx_fma_available() { return false; }
+
+/** @brief Reject explicit requests when this candidate is not compiled. */
+template<bool Accumulate>
+inline void reverse_row_avx_fma(std::span<const double>, std::span<const double>,
+                                double, std::span<double>, std::span<double>) {
+    throw std::invalid_argument("x86 AVX+FMA reverse kernel unavailable in this build");
 }
 
 #endif

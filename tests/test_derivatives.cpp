@@ -347,6 +347,19 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         }
     }
 
+    void test_avx_fma_reverse_tile() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        if (Kernel::avx_fma_available()) {
+            check_reverse_candidate_equivalence(Kernel::reverse_row_avx_fma<false>,
+                                                Kernel::reverse_row_avx_fma<true>);
+            check_reverse_candidate_overflow(Kernel::reverse_row_avx_fma<false>,
+                                             Kernel::reverse_row_avx_fma<true>);
+        } else {
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::invalid_argument, Kernel::reverse_row_avx_fma<false>({}, {}, 0.0, {}, {}));
+        }
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -458,6 +471,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_portable_reverse_tile_equivalence);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_portable_reverse_tile_overflow);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_neon_reverse_tile);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_avx_fma_reverse_tile);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);

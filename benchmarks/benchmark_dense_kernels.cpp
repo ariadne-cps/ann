@@ -44,7 +44,7 @@ using namespace Ariadne;
 namespace Bench = Ariadne::Benchmarking;
 namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
 
-enum class ReverseImplementation { Selected, Scalar, Portable, Neon };
+enum class ReverseImplementation { Selected, Scalar, Portable, Neon, AvxFma };
 
 struct Options {
     unsigned width = 0u;
@@ -116,6 +116,8 @@ void run(std::size_t width, const Bench::Runner& runner, const Options& options)
                 Kernel::reverse_row_portable<Accumulate>(weights, input, delta, gradient, previous);
             else if constexpr (Implementation == ReverseImplementation::Neon)
                 Kernel::reverse_row_neon<Accumulate>(weights, input, delta, gradient, previous);
+            else if constexpr (Implementation == ReverseImplementation::AvxFma)
+                Kernel::reverse_row_avx_fma<Accumulate>(weights, input, delta, gradient, previous);
             else if constexpr (Implementation == ReverseImplementation::Scalar)
                 Kernel::reverse_row_scalar<Accumulate>(weights, input, delta, gradient, previous);
             else
@@ -156,6 +158,9 @@ void run(std::size_t width, const Bench::Runner& runner, const Options& options)
         case ReverseImplementation::Neon:
             report_reverse.template operator()<ReverseImplementation::Neon>();
             break;
+        case ReverseImplementation::AvxFma:
+            report_reverse.template operator()<ReverseImplementation::AvxFma>();
+            break;
         default:
             throw std::invalid_argument("Unknown reverse implementation");
     }
@@ -191,7 +196,7 @@ int main(int argc, const char* argv[]) {
                 return [&options, n] { options.iterations = n; };
             }));
         parsers.append(make_valued_argument_parser(
-            "", "reverse-kernel", "Reverse implementation: selected, scalar, portable, neon (when available)",
+            "", "reverse-kernel", "Reverse implementation: selected, scalar, portable, neon, avx-fma (when available)",
             [&options](const String& value) -> VoidFunction {
                 const std::string name(value);
                 if (name == "selected")
@@ -205,6 +210,11 @@ int main(int argc, const char* argv[]) {
                         throw std::invalid_argument("ARM64 NEON reverse kernel unavailable in this build");
                     return [&options] { options.implementation = ReverseImplementation::Neon; };
                 }
+                if (name == "avx-fma") {
+                    if (!Kernel::avx_fma_available())
+                        throw std::invalid_argument("x86 AVX+FMA reverse kernel unavailable");
+                    return [&options] { options.implementation = ReverseImplementation::AvxFma; };
+                }
                 throw std::invalid_argument("unknown reverse implementation");
             }));
         Bench::CommandLine cli;
@@ -216,7 +226,9 @@ int main(int argc, const char* argv[]) {
         if (ThreadManager::instance().concurrency() != 0u)
             throw std::invalid_argument("Sequential kernel benchmark: use --concurrency 0");
 
-        const char* implementation = options.implementation == ReverseImplementation::Neon
+        const char* implementation = options.implementation == ReverseImplementation::AvxFma
+                                         ? "avx-fma" :
+                                     options.implementation == ReverseImplementation::Neon
                                          ? "neon" :
                                      options.implementation == ReverseImplementation::Portable
                                          ? "portable" :

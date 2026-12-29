@@ -365,3 +365,17 @@ The production engine still selects the scalar reference.
 ```sh
 ./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --reverse-kernel neon --width 127 --iterations 4096 --warmups 3 --samples 11
 ```
+
+The x86-64 AVX+FMA candidate uses four binary64 feature lanes and a
+scalar remainder. It requires both AVX (including OS support for vector
+state) and FMA, not AVX2. On GCC/Clang x86-64, only the candidate's
+target-specific functions use those ISA extensions; the ordinary
+build does not acquire a global AVX requirement. MSVC remains on
+scalar/portable paths until a separately compiled ISA implementation
+is qualified. Explicit unavailable requests are rejected. The timed
+AVX+FMA row call includes its runtime guard and non-inlined call;
+do not interpret the shortest-width values as pure SIMD throughput.
+
+```sh
+./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --reverse-kernel avx-fma --width 127 --iterations 4096 --warmups 3 --samples 11
+```
