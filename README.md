@@ -306,3 +306,32 @@ Review the output before sharing; malloc event logs may be large.
 ```sh
 tar -czf ann-e0-profile.tar.gz ann-e0-profile
 ```
+
+### Native scalar dense-kernel baseline (E4)
+
+The separate hot-row benchmark calls the same private checked arithmetic
+primitives used by the engine. Build both benchmarks in Release and collect
+the engine and kernel sweeps with identified executable hashes:
+
+```sh
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build-release --parallel --target benchmark_engine benchmark_dense_kernels
+python3 benchmarks/run_engine_baseline.py --output ann-e4-evidence --fixed-work --dense-kernels
+```
+
+For isolated kernel investigation:
+
+```sh
+./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --width 127 --iterations 4096 --warmups 3 --samples 11
+```
+
+The default sweep covers 19 feature widths from 1 to 1024, including odd
+widths and SIMD tail cases. It reports affine row, reverse overwrite and
+reverse accumulation separately, normalized nanoseconds per row call
+(not per feature or network evaluation). Each trial repeats 4096 calls by
+default, with bounded varying dyadic coefficients, preallocated operands,
+and exact checks outside timing. Reverse destination reset is outside the
+timer; row calls and the small loop/observation overhead are inside.
+This is hot-row arithmetic, not a cold-cache, matrix throughput or
+end-to-end training measurement. Compare identical arguments and compiler
+settings across revisions. CI builds the executable but does not measure it.

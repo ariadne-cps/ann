@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect local ANN E0 evidence; never invoke this from CI."""
+"""Collect local ANN engine and optional dense-kernel evidence; never invoke from CI."""
 
 import argparse
 import hashlib
@@ -33,11 +33,15 @@ def main():
     parser.add_argument("--build-dir", type=Path, default=Path("build-release"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--fixed-work", action="store_true", help="Also repeat the initial fixed-work sweep")
+    parser.add_argument("--dense-kernels", action="store_true", help="Also collect the native hot-row kernel sweep")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     build = args.build_dir.resolve()
     output = args.output.resolve()
     exe = build / "benchmarks" / ("benchmark_engine.exe" if sys.platform == "win32" else "benchmark_engine")
+    kernel_exe = build / "benchmarks" / ("benchmark_dense_kernels.exe" if sys.platform == "win32" else "benchmark_dense_kernels")
+    if args.dense_kernels and not kernel_exe.is_file():
+        parser.error("build benchmark_dense_kernels first")
     cache = build / "CMakeCache.txt"
     if not exe.is_file() or not cache.is_file():
         parser.error("configure and build benchmark_engine first")
@@ -63,6 +67,8 @@ def main():
         "hardware": (optional_capture(["sysctl", "-n", "machdep.cpu.brand_string", "hw.physicalcpu", "hw.logicalcpu", "hw.memsize"], root) if sys.platform == "darwin" else optional_capture(["lscpu"], root)),
         "runs": [],
     }
+    if args.dense_kernels:
+        identity["dense_kernels_executable_sha256"] = digest(kernel_exe)
     compilation = build / "compile_commands.json"
     if compilation.is_file():
         identity["compile_commands_sha256"] = digest(compilation)
@@ -74,8 +80,11 @@ def main():
     def save():
         manifest.write_text(json.dumps(identity, indent=2) + "\n")
 
-    def run(name, options):
-        command = [str(exe), "--concurrency", "0", "--seed", "42", *options]
+    def run(name, options, executable=exe):
+        command = [str(executable), "--concurrency", "0"]
+        if executable == exe:
+            command += ["--seed", "42"]
+        command += options
         record = {"name": name, "command": command, "status": "started"}
         identity["runs"].append(record)
         save()
@@ -93,7 +102,10 @@ def main():
     for shape, batch in (("pendulum", "16"), ("cartpole", "64"), ("quadrotor", "64")):
         run(shape + "-epochs", ["--shape", shape, "--batch-size", batch, "--operation", "train_epochs", "--epochs", "5", "--dataset-size", "1024", "--warmups", "1", "--samples", "3"])
     run("pendulum-target", ["--shape", "pendulum", "--batch-size", "64", "--operation", "time_to_target", "--epochs", "20", "--dataset-size", "1024", "--target-loss", "0.001", "--warmups", "1", "--samples", "3"])
+    if args.dense_kernels:
+        run("dense-kernels", ["--iterations", "4096", "--warmups", "3", "--samples", "11"], kernel_exe)
     if (digest(exe) != identity["executable_sha256"]
+            or (args.dense_kernels and digest(kernel_exe) != identity["dense_kernels_executable_sha256"])
             or capture(["git", "rev-parse", "HEAD"], root) != identity["checkout"]
             or capture(["git", "submodule", "status"], root) != identity["submodules"]
             or capture(["git", "status", "--porcelain", "--untracked-files=no"], root)):

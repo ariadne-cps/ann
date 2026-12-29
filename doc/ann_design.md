@@ -1234,7 +1234,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E1 | Reuse forward trace during training | Implemented; 18 available CI checks passed and paired local benchmark reviewed; small-batch anomaly tracked in E2/E12 qualification |
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
-| E4 | Shared native matrix/vector primitives | In progress: E4a checked scalar row primitives implemented; E4b isolated kernel benchmark and matched qualification pending |
+| E4 | Shared native matrix/vector primitives | E4a CI green; E4b scalar row benchmark and evidence collection implemented; local scalar baseline and matched E3/E4 qualification pending |
 | E5 | Portable and SIMD microkernels | Planned |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
@@ -2329,3 +2329,41 @@ checks outside timing. Establish E4 scalar baseline and compare
 E3/E4 end-to-end in local Release before introducing E5 SIMD;
 avoid interpreting abstraction overhead as an algorithmic gain.
 No performance execution in CI.
+
+### E4b isolated native scalar row benchmark (2026-12-29)
+
+Add benchmark_dense_kernels as a separate Benchmarking Runner target,
+using the actual private affine_row and reverse_row primitives, not
+duplicating their implementation in the measured workload. Sweep 19
+widths (1,2,3,4,7,8,12,16,31,32,63,64,127,128,255,256,511,512,1024),
+three operations (affine_row, reverse_write, reverse_accumulate), with
+an optional single width, configurable 1..1000000 repeated calls
+per round, warmups and 3..51 measured samples. Default 4096 calls,
+11 samples. Runner normalizes elapsed nanoseconds by row calls.
+All operand and destination vectors are allocated before timing;
+reverse destinations reset outside timing. Use bounded dyadic operands
+and varying coefficients; exact closed-form checks of forward checksum
+and last result, and every reverse destination element after each round.
+These checks do not replace the strict edge-case and rounding tests.
+Use the existing Benchmarking observation barrier; the timed loop
+includes its overhead, coefficient variation and forward checksum.
+Do not interpret the shortest-width values as pure instruction costs.
+Hot-row data are intentionally reused; not a cold-cache or GEMM benchmark.
+Compiler-generated code has not been inspected for dead-store elimination
+or vectorization; confirm when evaluating E5 variants. One effective worker.
+
+Extend run_engine_baseline.py with opt-in --dense-kernels, recording and
+checking both executable hashes, exact command, compiler configuration
+and separate CSV/stderr files in the manifest. Existing engine-only
+collection remains unchanged when not selected. Register the target
+under benchmarks for normal compilation; no CI measurement or new
+runtime dependency. Document commands in README. E4a fa2907c81fb840ae52d0fc03ddbde4d8664f2472
+had 18/18 returned checks successful, Format not returned. New
+benchmark build and CI pending; no local timing claimed. E4c local
+gate: compare E3 implementation 54140748 with E4b in separate
+matched Release builds, paired trials and alternating order; establish
+the E4 scalar microbenchmark baseline with three independent process
+runs. E3 implementation is identical to evidence-only parent 4ea845a
+for runtime code. Review fixed-work, epoch convergence, control cases
+and any scalar abstraction overhead before E5. Keep E4b microbenchmark
+unchanged for subsequent scalar/SIMD comparisons where feasible.

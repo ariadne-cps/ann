@@ -8,3 +8,7 @@ add_dependencies(benchmarks benchmark_optimizers)
 add_executable(benchmark_engine benchmark_engine.cpp)
 target_link_libraries(benchmark_engine PRIVATE ariadne-ann ann ariadne-benchmarking)
 add_dependencies(benchmarks benchmark_engine)
+
+add_executable(benchmark_dense_kernels benchmark_dense_kernels.cpp)
+target_link_libraries(benchmark_dense_kernels PRIVATE ariadne-ann ann ariadne-benchmarking)
+add_dependencies(benchmarks benchmark_dense_kernels)
