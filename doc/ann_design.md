@@ -1231,7 +1231,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | Phase | Deliverable | Status |
 |---|---|---|
 | E0 | Benchmark suite, baseline and profiling | Initial local evidence gate completed; expanded scalability qualification remains in E8–E12 |
-| E1 | Reuse forward trace during training | Implemented; CI and matched local benchmark pending |
+| E1 | Reuse forward trace during training | Implemented; 18 available CI checks passed and paired local benchmark reviewed; small-batch anomaly tracked in E2/E12 qualification |
 | E2 | Reusable workspaces and contiguous layouts | Planned |
 | E3 | Selective backpropagation and direct gradient accumulation | Planned |
 | E4 | Shared native matrix/vector primitives | Planned |
@@ -1746,3 +1746,83 @@ profiling predicts at most about 1.45x if the redundant forward cost
 vanishes without compensating overhead. Compare training loss, numerical
 results, inference/VJP unchanged controls and peak RSS; E1 remains open
 until these checks are reviewed.
+
+### E1 paired local Release qualification (2026-12-29)
+
+Maintainer archive ann-e1-comparison.tar.gz, SHA-256
+dbeab972b55eb96d4092be4df0a89afdf12aafe1ff0bd950d964030a672e9347.
+OLD d63cb6abcdd4f4f2baac7d80cc2a0e7db66a0425 executable SHA-256
+f42b35e705bb6c0919532c7707e86181cf7c04f19c5b68c7b5ca41eefc2a06e0;
+NEW 6ab0d66eba2e987db9defead637d948011d03622 executable SHA-256
+a46de82df62e2814127fc505da99e99cb8db290f6e561d03aab20cb6c2f90d9b.
+Three trials per variant, all manifests complete and all 30 process
+exit codes zero. M2 Ultra arm64, Darwin 25.6.0, AppleClang
+21.0.0 (clang-2100.5.3.3), selected full Xcode toolchain, CMake
+4.4.2, Release -O3 -DNDEBUG, same recorded CMake configuration,
+compiler version and direct submodule status. Normalized ANN compile
+commands and run arguments match for the first OLD/NEW pair.
+This is the matched comparison, not a direct comparison with the
+earlier CLT-toolchain baseline. 486 fixed-work rows, 81 per trial,
+seed 42, one worker, two warmups, seven samples per row.
+
+For each matched case, report median of three paired ratios
+OLD median_ns / NEW median_ns (not ratio of aggregated times).
+The OLD and NEW timing columns below are separate medians across
+the three trials, in ms. Across 69 paired train_step observations
+(23 shape/batch cases), median speedup 1.4052x. Median per-case
+speedup exceeds one in 22/23 cases; all three trials improve in
+20/23 cases. Batch 64 results:
+
+| Shape | OLD ms | NEW ms | Median paired speedup | Paired range |
+|---|---:|---:|---:|---:|
+| pendulum | 0.307083 | 0.224666 | 1.3666 | 1.1939–1.3668 |
+| cartpole | 1.112584 | 0.830000 | 1.4052 | 1.3260–1.4486 |
+| manipulator | 4.180333 | 2.909250 | 1.4366 | 1.4317–1.4720 |
+| quadrotor | 7.693208 | 5.357958 | 1.4358 | 1.4282–1.4661 |
+| multidimensional | 31.419667 | 21.478584 | 1.4628 | 1.4587–1.4694 |
+| stress | 129.488250 | 88.824500 | 1.4565 | 1.4539–1.4591 |
+
+Quadrotor B64 closely matches the earlier 1.4503x theoretical
+estimate. Across all paired control observations median ratios:
+infer_batch 1.00074, infer_single 0.99980, input_jacobian 0.99913,
+batch_vjp 1.00193. These aggregate results do not prove every case
+is unchanged. Notably pendulum B1 train_step ratios
+0.7698, 1.0762, 0.5321 (OLD/NEW ns: 29125/37834, 10000/9292,
+10709/20125). First-trial pendulum controls also differ strongly
+from later trials (e.g. B64 infer_batch 218375/368875 ns vs about
+90000 ns in later trials). Cartpole B64 inference median paired
+ratio 0.9302. Do not assign causal slowdown to E1 from these
+noisy data, or dismiss it as established noise. Recheck isolated
+short cases with more warmups/repetitions, controlled conditions
+and matched OLD/E1/E2 comparisons. Preserve the small-batch
+regression investigation in E2 and final E12 qualification.
+
+Epoch and target runs use one warmup, three samples, seed 42,
+1024 training states and one worker. All six variants/trials
+report identical validation lines within each scenario, including
+initial and final losses, completed epochs, steps and target status
+at printed precision. Built-in replay completed without failure.
+This is not a cross-revision bitwise checkpoint comparison.
+
+| Scenario | OLD median ms | NEW median ms | Median paired speedup | Final loss |
+|---|---:|---:|---:|---:|
+| pendulum B16, 5 epochs | 24.627333 | 18.235708 | 1.3498 | 1.5970691000840399e-06 |
+| cartpole B64, 5 epochs | 91.781167 | 65.881666 | 1.3947 | 0.00084024041489846825 |
+| quadrotor B64, 5 epochs | 631.930625 | 439.717542 | 1.4413 | 0.0049540530846458259 |
+| pendulum B64, target .001 | 15.572667 | 11.315125 | 1.3799 | 0.00063896866008017852 |
+
+Target reached at 3 epochs/48 steps in all runs. Fixed-work process
+peak RSS median OLD 68812800 bytes (65.625 MiB), NEW 74907648
+bytes (71.4375 MiB), approximately +8.86%; ranges 68632576–
+76562432 and 74809344–85622784 respectively. Quadrotor epoch
+median RSS 9043968 vs 9519104 bytes. Process-wide RSS includes
+other operations and allocator retention and is not an isolated
+measurement of trace memory. E2 should reduce temporary allocations
+and improve layout; E3 retains the full per-sample gradient target.
+
+At review, all 18 returned CI checks at 6ab0d66 passed, including
+sanitizers and Windows; no Format check was returned. E1 initial
+functional and paired performance gate reviewed, with small-batch
+anomalies explicitly retained as follow-up. Proceed to E2; no final
+E12 qualification claimed. This commit records evidence only,
+without changing the engine or running performance tests in CI.
