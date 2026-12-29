@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | E5a green; E5b ACLE NEON 16/18 green at review; E5c AVX+FMA reverse candidate implemented; forward, dispatch and qualification pending |
+| E5 | Portable and SIMD microkernels | E5a–c implemented; E5d independent forward output candidates and benchmark implemented; E5e selection and qualification pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -2647,3 +2647,66 @@ qualification remain pending. ARM local measurements cannot
 qualify x86 performance; obtain x86 local evidence separately
 before enabling that optimized production selection. CI only
 functional tests/compilation; no performance execution.
+
+### E5d independent forward output accumulators (2026-12-29)
+
+Introduce private affine_rows_scalar as a multi-output reference using
+the unchanged bias-initialized affine_row. Add three candidates:
+portable four-output interleaving, AArch64 NEON two independent
+binary64 outputs and x86 AVX+FMA four independent outputs, with scalar
+remainders. All use the existing canonical row-major weights and
+span contracts. For each output accumulator, visit features in
+increasing order and perform exactly the scalar sequence of checked
+FMAs, including intermediate overflow detection. Group independent
+outputs, not partial sums of one dot product; no reassociation,
+horizontal FP reduction, fast-math, packing or allocation. The
+first failing diagnostic can differ between independent outputs.
+Each operation's result is still local until success. The
+production forward_layer and reverse_row remain unchanged at this
+increment, pending comparative qualification.
+
+The portable variant exposes independent arithmetic to the compiler
+without requiring SIMD. Explicit SIMD variants assemble coefficients
+from different existing weight rows at each feature using NEON
+lane insertion/broadcast or AVX set_pd/broadcast. This lane assembly
+may be expensive relative to scalar instruction-level parallelism;
+do not infer speedup from lane count. E6 owns packing and cache
+blocking. Use the existing NEON compile guard and AVX/FMA runtime
+guard, target attribute and baseline wrapper; explicit unavailable
+requests fail. Existing MSVC limitations apply. Attribute the
+matrix-vector operation and ISA intrinsics at the implementation
+sites to the existing Level 2 BLAS, Arm ACLE and Intel references.
+The operation is an ANN-specific checked adaptation; no new
+numerical formula or copied implementation.
+
+Shared C++ checks compare each available candidate bitwise against
+the scalar grouped reference over zero, small, odd and larger
+feature/output widths, offset spans and sentinels, signed zero,
+subnormal and mixed-magnitude inputs. Independent cases require
+bias-first ordered accumulation and true FMA residual -2^-54.
+Intermediate overflow must be rejected in each output including
+scalar remainders, even if later terms could cancel. Check rejection
+on unavailable ISA builds. Full engine tests still use scalar.
+
+Add --forward-group scalar/portable/neon/avx-fma to the existing
+hot-row benchmark. With that option measure only affine_group4:
+four output rows with varying input coefficient and exact dyadic
+checksums/last results for all rows, preparation outside timing.
+Normalize by individual output rows (4 * requested group iterations);
+CSV iterations reports that same row count; identify mode on stderr.
+Compare candidates to grouped scalar under the same workload, not
+to E4's single-row cost. No change to existing default/explicit
+reverse workloads, no timing execution in CI. The AVX grouped
+measurement includes the guarded out-of-line call. No assembly
+inspection or measured acceleration yet.
+
+Parent 4c3290a2365f0d8c66a355d7684dd53c1b00bc06: 16 returned checks
+successful, Ubuntu x86 Clang Debug and Windows ARM Release in
+progress, no known failures or Format reported. New E5d CI pending.
+E5e should first measure candidate microkernels with fresh paired
+scalar controls on the maintainer's M2 Ultra, including grouped
+forward and reverse, short-width variability and generated-code
+inspection; then choose production paths based on the evidence
+and qualify end-to-end. x86 measurements and MSVC SIMD parity
+remain separate open work; no blanket selection on unmeasured
+targets. Keep scalar reference and portable functional fallback.

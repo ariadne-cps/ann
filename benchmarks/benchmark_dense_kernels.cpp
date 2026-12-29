@@ -45,12 +45,14 @@ namespace Bench = Ariadne::Benchmarking;
 namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
 
 enum class ReverseImplementation { Selected, Scalar, Portable, Neon, AvxFma };
+enum class ForwardGroup { None, Scalar, Portable, Neon, AvxFma };
 
 struct Options {
     unsigned width = 0u;
     unsigned samples = 11u;
     unsigned iterations = 4096u;
     ReverseImplementation implementation = ReverseImplementation::Selected;
+    ForwardGroup forward_group = ForwardGroup::None;
 };
 
 // Bounded dyadic data make the oracle exact, including across all
@@ -59,7 +61,83 @@ double coefficient(std::size_t iteration) {
     return static_cast<double>(iteration % 7u + 1u) / 8.0;
 }
 
+// Same four-row workload for every candidate. Normalize by individual
+// output rows, not group calls, and verify every row outside timing.
+template<ForwardGroup Group>
+void run_forward_group(std::size_t width, const Bench::Runner& runner, const Options& options) {
+    constexpr std::size_t rows = 4u;
+    std::vector<double> weights(rows * width), input(width);
+    std::vector<double> biases(rows), output(rows), checksum(rows), tail(rows);
+    for (std::size_t i = 0; i < width; ++i)
+        input[i] = (static_cast<double>(i % 11u) - 5.0) / 16.0;
+    for (std::size_t row = 0; row < rows; ++row) {
+        biases[row] = static_cast<double>(row + 1u) / 8.0;
+        tail[row] = biases[row];
+        for (std::size_t i = 0; i < width; ++i) {
+            weights[row * width + i] = (static_cast<double>((i + 3u * row) % 13u) - 6.0) / 16.0;
+            if (i != 0u)
+                tail[row] += weights[row * width + i] * input[i];
+        }
+    }
+    double coefficient_sum = 0.0;
+    for (std::size_t n = 0; n < options.iterations; ++n)
+        coefficient_sum += coefficient(n);
+
+    const auto row_calls = rows * options.iterations;
+    const auto times = runner.run("affine_group4", options.samples, [&] {
+        std::fill(checksum.begin(), checksum.end(), 0.0);
+    }, [&] {
+        for (std::size_t n = 0; n < options.iterations; ++n) {
+            input.front() = coefficient(n);
+            if constexpr (Group == ForwardGroup::Scalar)
+                Kernel::affine_rows_scalar(weights, input, biases, output);
+            else if constexpr (Group == ForwardGroup::Portable)
+                Kernel::affine_rows_portable(weights, input, biases, output);
+            else if constexpr (Group == ForwardGroup::Neon)
+                Kernel::affine_rows_neon(weights, input, biases, output);
+            else if constexpr (Group == ForwardGroup::AvxFma)
+                Kernel::affine_rows_avx_fma(weights, input, biases, output);
+            for (std::size_t row = 0; row < rows; ++row)
+                checksum[row] += output[row];
+            Bench::keep_alive(output.front());
+        }
+        Bench::keep_alive(checksum.front());
+    }, [&] {
+        for (std::size_t row = 0; row < rows; ++row) {
+            const double expected =
+                static_cast<double>(options.iterations) * tail[row] +
+                weights[row * width] * coefficient_sum;
+            const double last = tail[row] + weights[row * width] * coefficient(options.iterations - 1u);
+            if (checksum[row] != expected || output[row] != last)
+                throw std::runtime_error("incorrect affine group benchmark result");
+        }
+    }, static_cast<double>(row_calls));
+    const auto stats = Bench::summarize(times);
+    std::cout << width << ",affine_group4," << row_calls << ','
+              << stats.median << ',' << stats.minimum << ',' << stats.maximum << ','
+              << stats.mad << ',' << stats.p95 << ',' << stats.count << ','
+              << runner.warmups() << ",1\n";
+}
+
 void run(std::size_t width, const Bench::Runner& runner, const Options& options) {
+    switch (options.forward_group) {
+        case ForwardGroup::None:
+            break;
+        case ForwardGroup::Scalar:
+            run_forward_group<ForwardGroup::Scalar>(width, runner, options);
+            return;
+        case ForwardGroup::Portable:
+            run_forward_group<ForwardGroup::Portable>(width, runner, options);
+            return;
+        case ForwardGroup::Neon:
+            run_forward_group<ForwardGroup::Neon>(width, runner, options);
+            return;
+        case ForwardGroup::AvxFma:
+            run_forward_group<ForwardGroup::AvxFma>(width, runner, options);
+            return;
+        default:
+            throw std::invalid_argument("Unknown forward group implementation");
+    }
     std::vector<double> weights(width), input(width);
     for (std::size_t i = 0; i < width; ++i) {
         weights[i] = (static_cast<double>(i % 13u) - 6.0) / 16.0;
@@ -217,6 +295,26 @@ int main(int argc, const char* argv[]) {
                 }
                 throw std::invalid_argument("unknown reverse implementation");
             }));
+        parsers.append(make_valued_argument_parser(
+            "", "forward-group", "Measure four-output affine groups only: scalar, portable, neon, avx-fma",
+            [&options](const String& value) -> VoidFunction {
+                const std::string name(value);
+                if (name == "scalar")
+                    return [&options] { options.forward_group = ForwardGroup::Scalar; };
+                if (name == "portable")
+                    return [&options] { options.forward_group = ForwardGroup::Portable; };
+                if (name == "neon") {
+                    if (!Kernel::neon_available)
+                        throw std::invalid_argument("ARM64 NEON forward kernel unavailable");
+                    return [&options] { options.forward_group = ForwardGroup::Neon; };
+                }
+                if (name == "avx-fma") {
+                    if (!Kernel::avx_fma_available())
+                        throw std::invalid_argument("x86 AVX+FMA forward kernel unavailable");
+                    return [&options] { options.forward_group = ForwardGroup::AvxFma; };
+                }
+                throw std::invalid_argument("unknown forward group implementation");
+            }));
         Bench::CommandLine cli;
         ThreadManager::instance();
         cli.add(threading_command_line_contribution());
@@ -226,6 +324,15 @@ int main(int argc, const char* argv[]) {
         if (ThreadManager::instance().concurrency() != 0u)
             throw std::invalid_argument("Sequential kernel benchmark: use --concurrency 0");
 
+        if (options.forward_group != ForwardGroup::None &&
+            options.implementation != ReverseImplementation::Selected)
+            throw std::invalid_argument("Choose either forward-group or reverse-kernel");
+        const char* group_name = options.forward_group == ForwardGroup::AvxFma ? "avx-fma" :
+                                 options.forward_group == ForwardGroup::Neon ? "neon" :
+                                 options.forward_group == ForwardGroup::Portable ? "portable" :
+                                 options.forward_group == ForwardGroup::Scalar ? "scalar" : "none";
+        if (options.forward_group != ForwardGroup::None)
+            std::cerr << "forward_group," << group_name << '\n';
         const char* implementation = options.implementation == ReverseImplementation::AvxFma
                                          ? "avx-fma" :
                                      options.implementation == ReverseImplementation::Neon
@@ -234,7 +341,8 @@ int main(int argc, const char* argv[]) {
                                          ? "portable" :
                                      options.implementation == ReverseImplementation::Scalar
                                          ? "scalar" : "selected";
-        std::cerr << "reverse_kernel," << implementation << '\n';
+        if (options.forward_group == ForwardGroup::None)
+            std::cerr << "reverse_kernel," << implementation << '\n';
         const Bench::Runner runner(cli.warmups(), 1u);
         std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
         std::cout << "width,operation,iterations,median_ns_per_row,min_ns_per_row,"

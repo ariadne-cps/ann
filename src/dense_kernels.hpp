@@ -82,6 +82,22 @@ inline double affine_row(std::span<const double> weights,
     return sum;
 }
 
+/** @brief Reference affine matrix-vector product, without activation.
+ *  Canonical row-major weights; one bias and destination per output.
+ *  @pre weights.size() == input.size() * biases.size(), and
+ *  output.size() == biases.size(); dimensions are representable,
+ *  operands finite and output disjoint from all read-only spans.
+ *  These private preconditions apply to all affine_rows candidates.
+ */
+inline void affine_rows_scalar(std::span<const double> weights,
+                               std::span<const double> input,
+                               std::span<const double> biases,
+                               std::span<double> output) {
+    for (std::size_t row = 0; row < biases.size(); ++row)
+        output[row] = affine_row(weights.subspan(row * input.size(), input.size()),
+                                 input, biases[row]);
+}
+
 /** @brief Write or reduce a separately rounded, finite derivative.
  *  Do not fuse a weight product with the batch reduction.
  */
@@ -130,6 +146,41 @@ inline bool all_finite(const std::array<double, 4>& values) {
     for (double value: values)
         finite &= std::isfinite(value);
     return finite;
+}
+
+/** @brief Four independent output accumulators of a matrix-vector product.
+ *
+ *  ANN-specific adaptation of the matrix-vector operation
+ *  (@cite Dongarra1988ExtendedBLAS). Process each feature in increasing
+ *  order in every output's own bias-initialized accumulator. Check
+ *  every intermediate FMA result, not just the final dot product.
+ *  Unlike splitting a single dot product, this independent-row
+ *  interleaving does not alter rounding within an output.
+ *  No packing, allocation, or horizontal reduction.
+ *  @pre Same as affine_rows_scalar.
+ *  @throws std::overflow_error on any nonfinite intermediate; the
+ *  first failing diagnostic may differ between independent outputs.
+ */
+inline void affine_rows_portable(std::span<const double> weights,
+                                 std::span<const double> input,
+                                 std::span<const double> biases,
+                                 std::span<double> output) {
+    const auto width = input.size();
+    std::size_t row = 0u;
+    for (; biases.size() - row >= 4u; row += 4u) {
+        std::array<double, 4> sums{biases[row], biases[row + 1u],
+                                   biases[row + 2u], biases[row + 3u]};
+        for (std::size_t i = 0; i < width; ++i) {
+            for (std::size_t lane = 0; lane < sums.size(); ++lane)
+                sums[lane] = std::fma(weights[(row + lane) * width + i], input[i], sums[lane]);
+            if (!all_finite(sums))
+                throw std::overflow_error("Non-finite neural arithmetic result");
+        }
+        for (std::size_t lane = 0; lane < sums.size(); ++lane)
+            output[row + lane] = sums[lane];
+    }
+    affine_rows_scalar(weights.subspan(row * width), input,
+                       biases.subspan(row), output.subspan(row));
 }
 
 /** @brief Four independent feature lanes of the checked reverse row.
@@ -210,6 +261,36 @@ inline bool neon_all_finite(float64x2_t values) {
     return vminvq_u32(vreinterpretq_u32_u64(mask)) != 0u;
 }
 
+/** @brief Two independent output accumulators in AArch64 Advanced SIMD.
+ *  Checked matrix-vector adaptation (@cite Dongarra1988ExtendedBLAS)
+ *  using lane assembly and FMLA from @cite ArmNeonIntrinsicsReference.
+ *  Weights remain in their canonical row-major layout; lane assembly
+ *  has a cost that must be measured before choosing this candidate.
+ *  Each lane retains the scalar feature order and intermediate check.
+ *  @pre Same as affine_rows_scalar.
+ */
+inline void affine_rows_neon(std::span<const double> weights,
+                             std::span<const double> input,
+                             std::span<const double> biases,
+                             std::span<double> output) {
+    const auto width = input.size();
+    std::size_t row = 0u;
+    for (; biases.size() - row >= 2u; row += 2u) {
+        auto sums = vld1q_f64(biases.data() + row);
+        for (std::size_t i = 0; i < width; ++i) {
+            const auto coefficients = vsetq_lane_f64(
+                weights[(row + 1u) * width + i],
+                vdupq_n_f64(weights[row * width + i]), 1);
+            sums = vfmaq_f64(sums, coefficients, vdupq_n_f64(input[i]));
+            if (!neon_all_finite(sums))
+                throw std::overflow_error("Non-finite neural arithmetic result");
+        }
+        vst1q_f64(output.data() + row, sums);
+    }
+    affine_rows_scalar(weights.subspan(row * width), input,
+                       biases.subspan(row), output.subspan(row));
+}
+
 /** @brief AArch64 Advanced SIMD reverse row, two binary64 features per vector.
  *
  *  Independent feature lanes of the rank-one and transposed matvec
@@ -264,6 +345,12 @@ inline void reverse_row_neon(std::span<const double> weights,
 // unavailable there until that toolchain is explicitly implemented and tested.
 inline constexpr bool neon_available = false;
 
+/** @brief Reject explicit forward requests when NEON is unavailable. */
+inline void affine_rows_neon(std::span<const double>, std::span<const double>,
+                             std::span<const double>, std::span<double>) {
+    throw std::invalid_argument("ARM64 NEON forward kernel unavailable in this build");
+}
+
 /** @brief Reject explicit requests when this candidate is not compiled. */
 template<bool Accumulate>
 inline void reverse_row_neon(std::span<const double>, std::span<const double>,
@@ -296,6 +383,35 @@ inline bool avx_all_finite(__m256d values) {
     const auto mask = _mm256_cmp_pd(
         magnitude, _mm256_set1_pd(std::numeric_limits<double>::max()), _CMP_LE_OQ);
     return _mm256_movemask_pd(mask) == 15;
+}
+
+/** @brief Four independent output accumulators in x86 AVX+FMA.
+ *  Checked matrix-vector adaptation (@cite Dongarra1988ExtendedBLAS)
+ *  using lane assembly and packed FMA (@cite IntelIntrinsicsGuide).
+ *  No gather ISA requirement, packing or horizontal reduction.
+ *  @pre AVX+FMA available at runtime and affine_rows_scalar preconditions.
+ */
+__attribute__((target("avx,fma"), noinline))
+inline void affine_rows_avx_fma_impl(std::span<const double> weights,
+                                      std::span<const double> input,
+                                      std::span<const double> biases,
+                                      std::span<double> output) {
+    const auto width = input.size();
+    std::size_t row = 0u;
+    for (; biases.size() - row >= 4u; row += 4u) {
+        auto sums = _mm256_loadu_pd(biases.data() + row);
+        for (std::size_t i = 0; i < width; ++i) {
+            const auto coefficients = _mm256_set_pd(
+                weights[(row + 3u) * width + i], weights[(row + 2u) * width + i],
+                weights[(row + 1u) * width + i], weights[row * width + i]);
+            sums = _mm256_fmadd_pd(coefficients, _mm256_set1_pd(input[i]), sums);
+            if (!avx_all_finite(sums))
+                throw std::overflow_error("Non-finite neural arithmetic result");
+        }
+        _mm256_storeu_pd(output.data() + row, sums);
+    }
+    affine_rows_scalar(weights.subspan(row * width), input,
+                       biases.subspan(row), output.subspan(row));
 }
 
 /** @brief AVX+FMA reverse contribution over four independent features.
@@ -346,6 +462,16 @@ inline void reverse_row_avx_fma_impl(std::span<const double> weights,
 
 } // namespace Detail
 
+/** @brief Explicit forward candidate, guarded before entering AVX code. */
+inline void affine_rows_avx_fma(std::span<const double> weights,
+                                 std::span<const double> input,
+                                 std::span<const double> biases,
+                                 std::span<double> output) {
+    if (!avx_fma_available())
+        throw std::invalid_argument("x86 AVX+FMA forward kernel unavailable on this CPU/OS");
+    Detail::affine_rows_avx_fma_impl(weights, input, biases, output);
+}
+
 /** @brief Explicit checked candidate; unavailable ISA is an error.
  *  The target-specific function is not inlined into the baseline caller.
  *  The runtime guard applies even when called outside the benchmark.
@@ -365,6 +491,12 @@ inline void reverse_row_avx_fma(std::span<const double> weights,
 // Keep MSVC baseline builds free of translation-unit-wide /arch:AVX
 // requirements. A separately compiled MSVC candidate is a future increment.
 inline constexpr bool avx_fma_available() { return false; }
+
+/** @brief Reject explicit forward requests when AVX+FMA is unavailable. */
+inline void affine_rows_avx_fma(std::span<const double>, std::span<const double>,
+                                 std::span<const double>, std::span<double>) {
+    throw std::invalid_argument("x86 AVX+FMA forward kernel unavailable in this build");
+}
 
 /** @brief Reject explicit requests when this candidate is not compiled. */
 template<bool Accumulate>

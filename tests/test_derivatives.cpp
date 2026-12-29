@@ -360,6 +360,79 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         }
     }
 
+    using AffineRowsFunction = void (*)(std::span<const double>, std::span<const double>,
+                                        std::span<const double>, std::span<double>);
+
+    void check_affine_rows_candidate(AffineRowsFunction candidate) {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        const double eps = std::ldexp(1.0, -27);
+        const double tiny = std::numeric_limits<double>::denorm_min();
+        const std::vector<double> data{0.0, -0.0, 1.0 + eps, -1.0, tiny,
+                                       -tiny, 1e100, -1e-100, 0.375};
+        for (std::size_t width: {0u, 1u, 2u, 3u, 7u, 16u, 31u, 127u}) {
+            for (std::size_t rows: {0u, 1u, 2u, 3u, 4u, 5u, 7u, 8u, 9u, 17u}) {
+                std::vector<double> weights(width * rows + 2u), input(width + 2u);
+                std::vector<double> biases(rows + 2u);
+                for (std::size_t i = 0; i < weights.size(); ++i)
+                    weights[i] = data[(i + 3u) % data.size()];
+                for (std::size_t i = 0; i < input.size(); ++i)
+                    input[i] = data[i % data.size()];
+                for (std::size_t i = 0; i < biases.size(); ++i)
+                    biases[i] = data[(i + 1u) % data.size()];
+                const auto w = std::span<const double>(weights).subspan(1u, width * rows);
+                const auto x = std::span<const double>(input).subspan(1u, width);
+                const auto b = std::span<const double>(biases).subspan(1u, rows);
+                std::vector<double> expected(rows + 2u, -0.0);
+                auto actual = expected;
+                Kernel::affine_rows_scalar(w, x, b, std::span<double>(expected).subspan(1u, rows));
+                candidate(w, x, b, std::span<double>(actual).subspan(1u, rows));
+                for (std::size_t i = 0; i < actual.size(); ++i)
+                    ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual[i]),
+                                                 std::bit_cast<std::uint64_t>(expected[i]));
+            }
+        }
+
+        // Every output must start at its bias and preserve feature order.
+        const std::vector<double> cancel{-1e16, 1.0};
+        const std::vector<double> ones(18u, 1.0);
+        std::vector<double> biases(9u, 1e16), result(9u, 0.0);
+        candidate(ones, cancel, biases, result);
+        for (double value: result)
+            ARIADNE_TESTING_EXPECT_EQUAL(value, 1.0);
+
+        const std::vector<double> factors(9u, 1.0 + eps);
+        const std::vector<double> factor_input{1.0 - eps};
+        biases.assign(9u, -1.0);
+        candidate(factors, factor_input, biases, result);
+        for (double value: result)
+            ARIADNE_TESTING_EXPECT_EQUAL(value, -std::ldexp(1.0, -54));
+
+        // Final exact value could be finite, but an intermediate in
+        // any vector lane or scalar tail must still cause failure.
+        const std::vector<double> large{1e308, -1e308};
+        for (std::size_t bad = 0; bad < result.size(); ++bad) {
+            biases.assign(9u, 0.0);
+            biases[bad] = 1e308;
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::overflow_error, candidate(ones, large, biases, result));
+        }
+    }
+
+    void test_independent_forward_accumulators() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        check_affine_rows_candidate(Kernel::affine_rows_portable);
+        if constexpr (Kernel::neon_available)
+            check_affine_rows_candidate(Kernel::affine_rows_neon);
+        else
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::invalid_argument, Kernel::affine_rows_neon({}, {}, {}, {}));
+        if (Kernel::avx_fma_available())
+            check_affine_rows_candidate(Kernel::affine_rows_avx_fma);
+        else
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::invalid_argument, Kernel::affine_rows_avx_fma({}, {}, {}, {}));
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -472,6 +545,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_portable_reverse_tile_overflow);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_neon_reverse_tile);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_avx_fma_reverse_tile);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_independent_forward_accumulators);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);

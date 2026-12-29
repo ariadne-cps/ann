@@ -379,3 +379,26 @@ do not interpret the shortest-width values as pure SIMD throughput.
 ```sh
 ./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --reverse-kernel avx-fma --width 127 --iterations 4096 --warmups 3 --samples 11
 ```
+
+### Independent forward output accumulators (E5)
+
+Use `--forward-group scalar|portable|neon|avx-fma` to benchmark only
+a four-output affine group with the same canonical row-major weights
+and input, preserving bias initialization and increasing feature
+order within every output. The portable and AVX+FMA candidates use
+four independent accumulators; NEON uses two at a time. ISA availability
+and rejection follow the reverse candidate rules. No packing is used;
+assembling lanes from different weight rows can cost more than it saves.
+
+```sh
+./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --forward-group scalar --width 127 --iterations 4096 --warmups 3 --samples 11
+./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --forward-group neon --width 127 --iterations 4096 --warmups 3 --samples 11
+```
+
+Group mode reports operation `affine_group4`, normalized nanoseconds
+per output row, and CSV iterations equal to four times the requested
+group iterations. All four row checksums and final results are verified.
+The original default sweep and reverse benchmark workload remain
+unchanged. Group and reverse selections cannot be combined. Compare
+group mode against its own scalar control, not against single-row
+timings. No forward candidate is enabled in production yet.
