@@ -30,6 +30,8 @@
 #include "training_forward.hpp"
 
 #include <cmath>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -113,46 +115,105 @@ void validate_reduction(NeuralGradientReduction reduction) {
     }
 }
 
-struct ForwardTrace {
-    std::vector<std::vector<double>> activations;
-    std::vector<std::vector<double>> preactivations;
+/** @brief Contiguous, sample-major storage for dense forward intermediates.
+ *
+ *  Each layer occupies adjacent activation and preactivation slices. The
+ *  layout is computed once for the operation, not once per sample. The
+ *  original input remains owned by the caller and is not copied into the
+ *  trace. A one-row instance can be overwritten for standalone batch VJP.
+ */
+class ForwardTraceBatch {
+  public:
+    ForwardTraceBatch(const NeuralNetwork& network, std::size_t samples) {
+        const auto limit = values_.max_size();
+        offsets_.reserve(network.layers().size());
+        for (const auto& layer: network.layers()) {
+            offsets_.push_back(stride_);
+            if (layer.outputs > (limit - stride_) / 2u)
+                throw std::length_error("Neural forward trace size overflow");
+            stride_ += 2u * layer.outputs;
+        }
+        // A validated network has at least one layer with positive width.
+        if (samples > limit / stride_)
+            throw std::length_error("Neural forward trace batch size overflow");
+        values_.resize(samples * stride_);
+    }
+
+    std::span<double> sample(std::size_t n) {
+        return std::span<double>(values_).subspan(n * stride_, stride_);
+    }
+
+    std::span<const double> sample(std::size_t n) const {
+        return std::span<const double>(values_).subspan(n * stride_, stride_);
+    }
+
+    template<class T>
+    std::span<T> activation(std::span<T> row, std::size_t index,
+                            std::size_t width) const {
+        return row.subspan(offsets_[index], width);
+    }
+
+    template<class T>
+    std::span<T> preactivation(std::span<T> row, std::size_t index,
+                               std::size_t width) const {
+        return row.subspan(offsets_[index] + width, width);
+    }
+
+  private:
+    std::vector<std::size_t> offsets_;
+    std::size_t stride_ = 0;
+    std::vector<double> values_;
 };
 
-/** @brief Shared forward kernel; optionally cache intermediates for reverse mode.
+/** @brief Shared dense forward layer, with optional preactivation storage.
  *  Dense-layer specialization of the primal/adjoint two-phase scheme
  *  described in @cite Baydin2018AutomaticDifferentiation.
  */
-std::vector<double> forward(const NeuralParameterSnapshot& snapshot,
-                            const std::vector<double>& input,
-                            ForwardTrace* trace = nullptr) {
-    std::vector<double> current = input;
-    if (trace) {
-        trace->activations.reserve(snapshot.network().layers().size() + 1);
-        trace->preactivations.reserve(snapshot.network().layers().size());
-        trace->activations.push_back(input);
+void forward_layer(const std::vector<double>& parameters,
+                   const NeuralDenseLayerLayout& layer,
+                   std::span<const double> current,
+                   std::span<double> next,
+                   std::span<double> preactivation = {}) {
+    for (std::size_t output = 0; output < layer.outputs; ++output) {
+        double sum = parameters[layer.biases_offset + output];
+        const std::size_t offset = layer.weights_offset + output * layer.inputs;
+        for (std::size_t feature = 0; feature < layer.inputs; ++feature)
+            sum = finite_fma(parameters[offset + feature], current[feature], sum);
+        if (!preactivation.empty())
+            preactivation[output] = sum;
+        // Finite bias plus finite_fma accumulation; every supported
+        // activation maps finite inputs to finite outputs.
+        next[output] = activate(layer.activation, sum);
     }
-    const auto& parameters = snapshot.values();
+}
+
+std::vector<double> forward(const NeuralParameterSnapshot& snapshot,
+                            const std::vector<double>& input) {
+    std::vector<double> current = input;
     for (const auto& layer: snapshot.network().layers()) {
         std::vector<double> next(layer.outputs);
-        std::vector<double> preactivation;
-        if (trace)
-            preactivation.resize(layer.outputs);
-        for (std::size_t output = 0; output < layer.outputs; ++output) {
-            double sum = parameters[layer.biases_offset + output];
-            const std::size_t offset = layer.weights_offset + output * layer.inputs;
-            for (std::size_t feature = 0; feature < layer.inputs; ++feature)
-                sum = finite_fma(parameters[offset + feature], current[feature], sum);
-            if (trace)
-                preactivation[output] = sum;
-            // sum is finite (finite bias plus finite_fma accumulation) and
-            // every activation maps finite inputs to finite outputs.
-            next[output] = activate(layer.activation, sum);
-        }
-        if (trace) {
-            trace->preactivations.push_back(std::move(preactivation));
-            trace->activations.push_back(next);
-        }
+        forward_layer(snapshot.values(), layer, current, next);
         current = std::move(next);
+    }
+    return current;
+}
+
+/** @brief Fill an existing trace row without per-layer heap allocations.
+ *  The returned view borrows the final activation slice; the caller copies
+ *  it only when predictions are needed by the training loss.
+ */
+std::span<const double> forward_traced(const NeuralParameterSnapshot& snapshot,
+                                      const std::vector<double>& input,
+                                      const ForwardTraceBatch& layout,
+                                      std::span<double> row) {
+    std::span<const double> current(input);
+    const auto& layers = snapshot.network().layers();
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+        const auto& layer = layers[index];
+        auto next = layout.activation(row, index, layer.outputs);
+        forward_layer(snapshot.values(), layer, current, next,
+                      layout.preactivation(row, index, layer.outputs));
+        current = next;
     }
     return current;
 }
@@ -165,7 +226,9 @@ std::vector<double> forward(const NeuralParameterSnapshot& snapshot,
  */
 NeuralGradientResult reverse_trace(
     const NeuralParameterSnapshot& snapshot,
-    const ForwardTrace& trace,
+    const std::vector<double>& input,
+    const ForwardTraceBatch& layout,
+    std::span<const double> row,
     const std::vector<double>& cotangent) {
     const auto& layers = snapshot.network().layers();
     const auto& parameters = snapshot.values();
@@ -177,16 +240,20 @@ NeuralGradientResult reverse_trace(
     for (std::size_t index = layers.size(); index-- > 0;) {
         const auto& layer = layers[index];
         std::vector<double> previous(layer.inputs, 0.0);
+        const auto activated = layout.activation(row, index, layer.outputs);
+        const auto preactivated = layout.preactivation(row, index, layer.outputs);
+        const auto layer_input = index == 0
+                                   ? std::span<const double>(input)
+                                   : layout.activation(row, index - 1u, layer.inputs);
         for (std::size_t o = 0; o < layer.outputs; ++o) {
             const double local = activation_derivative(
-                layer.activation, trace.preactivations[index][o],
-                trace.activations[index + 1][o]);
+                layer.activation, preactivated[o], activated[o]);
             const double delta = finite_product(upstream[o], local);
             result.parameter_gradient[layer.biases_offset + o] = delta;
             const std::size_t weight_offset = layer.weights_offset + o * layer.inputs;
             for (std::size_t i = 0; i < layer.inputs; ++i) {
                 result.parameter_gradient[weight_offset + i] =
-                    finite_product(delta, trace.activations[index][i]);
+                    finite_product(delta, layer_input[i]);
                 previous[i] = finite_fma(
                     parameters[weight_offset + i], delta, previous[i]);
             }
@@ -201,9 +268,10 @@ NeuralGradientResult differentiate_validated(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<double>& input,
     const std::vector<double>& cotangent) {
-    ForwardTrace trace;
-    (void)forward(snapshot, input, &trace);
-    return reverse_trace(snapshot, trace, cotangent);
+    ForwardTraceBatch trace(snapshot.network(), 1u);
+    auto row = trace.sample(0);
+    (void)forward_traced(snapshot, input, trace, row);
+    return reverse_trace(snapshot, input, trace, row, cotangent);
 }
 
 } // namespace
@@ -263,7 +331,7 @@ NeuralBatchGradientResult differentiate_batch_impl(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& output_cotangents,
     NeuralGradientReduction reduction,
-    const std::vector<ForwardTrace>* traces) {
+    const ForwardTraceBatch* traces) {
     validate_reduction(reduction);
     if (inputs.size() != output_cotangents.size())
         throw std::invalid_argument("Mismatched neural gradient batch sizes");
@@ -276,10 +344,18 @@ NeuralBatchGradientResult differentiate_batch_impl(
     NeuralBatchGradientResult result{
         {}, std::vector<double>(snapshot.network().parameter_count(), 0.0)};
     result.input_gradients.reserve(inputs.size());
+    // For ordinary VJP, retain only one trace row and overwrite it after
+    // each reverse sweep. Training already owns the full batch of traces.
+    std::optional<ForwardTraceBatch> scratch;
+    if (!traces && !inputs.empty())
+        scratch.emplace(snapshot.network(), 1u);
     for (std::size_t n = 0; n < inputs.size(); ++n) {
-        auto gradient = traces
-                            ? reverse_trace(snapshot, (*traces)[n], output_cotangents[n])
-                            : differentiate_validated(snapshot, inputs[n], output_cotangents[n]);
+        if (scratch)
+            (void)forward_traced(snapshot, inputs[n], *scratch, scratch->sample(0));
+        const auto& layout = traces ? *traces : *scratch;
+        auto gradient = reverse_trace(snapshot, inputs[n], layout,
+                                      layout.sample(traces ? n : 0u),
+                                      output_cotangents[n]);
         result.input_gradients.push_back(std::move(gradient.input_gradient));
         for (std::size_t p = 0; p < result.parameter_gradient.size(); ++p)
             result.parameter_gradient[p] = finite_fma(
@@ -314,11 +390,13 @@ NeuralBatchGradientResult differentiate_batch_with_predictions(
         throw std::invalid_argument("Cannot mean-reduce an empty neural batch");
     for (const auto& input: inputs)
         validate_input(snapshot.network(), input);
-    std::vector<ForwardTrace> traces(inputs.size());
+    ForwardTraceBatch traces(snapshot.network(), inputs.size());
     std::vector<std::vector<double>> predictions;
     predictions.reserve(inputs.size());
-    for (std::size_t n = 0; n < inputs.size(); ++n)
-        predictions.push_back(forward(snapshot, inputs[n], &traces[n]));
+    for (std::size_t n = 0; n < inputs.size(); ++n) {
+        const auto output = forward_traced(snapshot, inputs[n], traces, traces.sample(n));
+        predictions.emplace_back(output.begin(), output.end());
+    }
     const auto output_cotangents = cotangents(predictions);
     return differentiate_batch_impl(snapshot, inputs, output_cotangents,
                                     NeuralGradientReduction::Mean, &traces);

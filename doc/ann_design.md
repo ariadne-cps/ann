@@ -1232,7 +1232,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 |---|---|---|
 | E0 | Benchmark suite, baseline and profiling | Initial local evidence gate completed; expanded scalability qualification remains in E8–E12 |
 | E1 | Reuse forward trace during training | Implemented; 18 available CI checks passed and paired local benchmark reviewed; small-batch anomaly tracked in E2/E12 qualification |
-| E2 | Reusable workspaces and contiguous layouts | Planned |
+| E2 | Reusable workspaces and contiguous layouts | In progress: E2a contiguous trace and VJP row reuse implemented; E2b scratch reuse and qualification pending |
 | E3 | Selective backpropagation and direct gradient accumulation | Planned |
 | E4 | Shared native matrix/vector primitives | Planned |
 | E5 | Portable and SIMD microkernels | Planned |
@@ -1826,3 +1826,46 @@ functional and paired performance gate reviewed, with small-batch
 anomalies explicitly retained as follow-up. Proceed to E2; no final
 E12 qualification claimed. This commit records evidence only,
 without changing the engine or running performance tests in CI.
+
+### E2a contiguous forward trace storage (2026-12-29)
+
+Replace the vector-of-vectors per-sample forward trace from E1 with
+a private sample-major contiguous slab. For a network with layer
+output widths w_l, each row has 2*sum(w_l) binary64 elements,
+holding activation and preactivation slices for each layer. The
+original input is borrowed from the validated batch for the reverse
+sweep. Construct layer offsets once per operation, with checked
+size arithmetic against vector max_size before allocating the slab.
+No public layout, parameter order or ownership changes. A shared
+dense layer kernel serves both plain inference and traced forward;
+traced forward writes intermediates directly into disjoint spans
+and does not allocate or copy a vector per layer. Training still
+copies the final output to the existing loss callback. Standalone
+batch VJP uses one trace row overwritten only after the previous
+reverse sweep and reduction; training retains all rows until
+loss evaluation and reverse sweeps complete. Single VJP uses one
+row; input Jacobian continues its existing per-output algorithm
+(E9). Empty Sum does not allocate a trace. No cross-call mutable
+cache, no new numerical algorithm or external backend.
+
+The dense affine/activation and reverse operations, finite checks,
+sample order, FMA accumulation and mean scaling are unchanged.
+Existing reverse-mode literature attribution stays at the shared
+layer and reverse sweep. Add a heterogeneous-width, multi-activation
+C++ regression comparing Sum and Mean batch VJP with independently
+computed single VJPs, and repeated execution on the same frozen
+session; retain E1 training and existing independent derivative
+oracles. The structural reduction is in heap allocation frequency
+and intermediate copies, not a measured reduction of RSS. Training
+still stores the full batch of intermediate activations.
+
+E2b next: reuse reverse scratch buffers and consider inference
+temporary buffer reuse, keeping parameter-gradient elimination
+and selective derivatives in E3 and Jacobian changes in E9.
+Qualify E2 with matched E1/E2 and cumulative OLD comparison,
+isolated small-batch repeats and local allocation profiles. The
+known pendulum B1 anomaly stays open, and no new speedup is
+claimed. Parent 9f69e9cd324b5aa252cdd3a843cf37df901db00f had all
+18 available CI checks successful; Format not reported. New
+implementation CI pending; no local performance measurements
+or CI profiling in this increment.

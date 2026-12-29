@@ -106,6 +106,42 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                                       session.differentiate_batch({}, {}, NeuralGradientReduction::Mean));
     }
 
+    void test_variable_width_trace_batch_reuse() {
+        // Alternating wider/narrower layers exercise all trace offsets.
+        // Distinct samples and cotangents expose a stale or misindexed row.
+        NeuralNetwork network(3, {{5, NeuralActivation::Tanh},
+                                   {2, NeuralActivation::Softplus},
+                                   {4, NeuralActivation::Relu},
+                                   {1, NeuralActivation::Sigmoid},
+                                   {2, NeuralActivation::Identity}});
+        const NeuralExecutionSession session(neural_initialize_parameters(network, 73u));
+        const std::vector<std::vector<double>> inputs{{0.25, -0.5, 1.0},
+                                                       {-0.75, 0.0, 0.5},
+                                                       {1.0, 0.125, -1.0}};
+        const std::vector<std::vector<double>> cotangents{{1.0, -0.25},
+                                                           {-2.0, 0.5},
+                                                           {0.0, 1.0}};
+        for (const auto reduction: {NeuralGradientReduction::Sum, NeuralGradientReduction::Mean}) {
+            const double divisor = reduction == NeuralGradientReduction::Mean
+                                     ? static_cast<double>(inputs.size()) : 1.0;
+            const auto batch = session.differentiate_batch(inputs, cotangents, reduction);
+            std::vector<double> expected(network.parameter_count(), 0.0);
+            for (std::size_t n = 0; n < inputs.size(); ++n) {
+                const auto single = session.differentiate(inputs[n], cotangents[n]);
+                for (std::size_t i = 0; i < single.input_gradient.size(); ++i)
+                    ARIADNE_TESTING_EXPECT_EQUAL(batch.input_gradients[n][i],
+                                                 single.input_gradient[i] / divisor);
+                for (std::size_t p = 0; p < expected.size(); ++p)
+                    expected[p] = std::fma(1.0, single.parameter_gradient[p], expected[p]);
+            }
+            for (std::size_t p = 0; p < expected.size(); ++p)
+                ARIADNE_TESTING_EXPECT_EQUAL(batch.parameter_gradient[p], expected[p] / divisor);
+            const auto repeated = session.differentiate_batch(inputs, cotangents, reduction);
+            ARIADNE_TESTING_PROVE(repeated.input_gradients == batch.input_gradients);
+            ARIADNE_TESTING_PROVE(repeated.parameter_gradient == batch.parameter_gradient);
+        }
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -211,6 +247,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_SUITE("derivatives");
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_affine_vjp_and_jacobian);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_sum_mean_and_empty);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_variable_width_trace_batch_reuse);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);
