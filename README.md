@@ -402,3 +402,29 @@ The original default sweep and reverse benchmark workload remain
 unchanged. Group and reverse selections cannot be combined. Compare
 group mode against its own scalar control, not against single-row
 timings. No forward candidate is enabled in production yet.
+
+### Matched local SIMD qualification (E5e1)
+
+Build the same revision on each host with a clean Release checkout,
+without global ISA flags. Requires Python 3.11+ (baseline digest helper)
+and llvm-objdump or objdump.
+
+```sh
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build-release --parallel --target benchmark_dense_kernels
+# ARM64 macOS:
+python3 benchmarks/run_dense_kernel_comparison.py --isa neon --output ann-e5-arm64
+tar -czf ann-e5-arm64.tar.gz ann-e5-arm64
+# x86-64 GCC/Clang on Linux/macOS, AVX and FMA required:
+python3 benchmarks/run_dense_kernel_comparison.py --isa avx-fma --output ann-e5-x86
+tar -czf ann-e5-x86.tar.gz ann-e5-x86
+```
+
+Run only the matching host commands. Six balanced candidate-order
+rounds, full width sweeps and isolated short cases. Preflight results
+are not performance observations. The manifest identifies the measured
+binary and contains the exact commands and disassembly identity.
+Compare candidates to each host's scalar control, not across hosts.
+An unavailable candidate or invalid CSV fails the campaign; retain
+partial evidence. Use a fresh output directory for each run. No
+performance execution in CI. The engine is still scalar.

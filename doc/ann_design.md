@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | E5a–c implemented; E5d independent forward output candidates and benchmark implemented; E5e selection and qualification pending |
+| E5 | Portable and SIMD microkernels | E5a–d candidates implemented; E5d CI 18/18 green; E5e1 matched local collection ready; E5e2 evidence/selection and E5e3 integration/qualification pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -2710,3 +2710,63 @@ inspection; then choose production paths based on the evidence
 and qualify end-to-end. x86 measurements and MSVC SIMD parity
 remain separate open work; no blanket selection on unmeasured
 targets. Keep scalar reference and portable functional fallback.
+
+### E5e1 matched local candidate collection (2026-12-29)
+
+Add benchmarks/run_dense_kernel_comparison.py, using Python standard
+library and the baseline collector capture/digest helpers. No engine
+arithmetic or production dispatch change. Require a clean Release
+single-config checkout/build with compile_commands.json and actual
+benchmark executable. Explicit --isa neon/avx-fma/none selects the
+candidate set. Scalar and portable always included; an unavailable
+explicit candidate aborts in preflight, never silently falls back.
+Preflight rows are marked and excluded from the measurement campaign.
+
+Six independent rounds, all six launch-order permutations for three
+candidates (each occupies each position twice), or three repetitions
+of both orders for two candidates. Per round run the original
+19-width reverse/single-row sweep and grouped-forward sweep (8192
+iterations, five warmups, 11 samples). Also isolate widths
+1,3,8,16,31,64 with 20 warmups, 21 samples, 131072 iterations for
+widths <=16 and 32768 otherwise. Alternate mode order and rotate
+isolated width order. For three candidates there are 252 measured
+process launches plus six preflight launches, 1800 measured CSV rows
+(19+6 widths times 4 reported operations times 3 candidates times
+6 rounds). Grouped forward uses its own scalar control and reports
+four times the group iterations in row-normalized CSV. Reverse
+sweeps retain affine_row as a control, not a reverse candidate gain.
+Preserve separate raw CSV and stderr, validate implementation markers,
+case coverage, settings and finite timing statistics. Do not select
+the fastest launch or discard slow launches. Compare paired ratios
+within host, mode, width, operation and round; report between-process
+dispersion as well as within-process MAD.
+
+Record exact checkout, pins, executable/collector/cache/compile
+command hashes, compiler version, relevant CMake settings, hardware,
+exact commands and timestamps. Disassemble the actual measured
+executable with llvm-objdump or objdump -d -C before the full sweep;
+record tool, return code and disassembly hash. Inspect candidate
+instructions, finite checks, separate product rounding and baseline
+ISA guard in E5e2; no claim of inspected assembly yet. Recheck
+identity at campaign end. A failed campaign retains partial evidence
+and is marked incomplete. No CI performance execution.
+
+Maintainer confirms access to an x86 workstation as well as M2 Ultra.
+Collect the same campaign independently on ARM64 macOS (--isa neon)
+and an x86-64 Linux/macOS GCC/Clang workstation supporting AVX+FMA
+(--isa avx-fma). Same revision, separate archives and host-local
+scalar controls; absolute cross-machine timings do not establish ISA
+speedup. No global ISA compiler flags. Collector currently supports
+macOS/Linux and single-configuration builds; MSVC SIMD candidates
+remain unavailable. If workstation is Windows-only, use a supported
+Linux environment or explicitly qualify a separate native Windows
+collector and MSVC path; do not present WSL timings as native MSVC
+qualification. Record host/compiler identity and retain architecture-
+specific evidence independently. E5e2 chooses candidate and shape
+thresholds from measured evidence, E5e3 integrates and qualifies
+engine end-to-end before E6; no automatic enablement yet.
+
+Parent 9140fb3751e41a2f6abf5443f6d3b02c1314ee0c has all 18 returned
+CI checks successful at review, Format not returned. New commit
+adds collector/docs only. Collector has not been executed on the
+target machines. Performance measurements belong to the maintainer.
