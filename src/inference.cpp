@@ -252,30 +252,49 @@ std::span<const double> forward_traced(const NeuralParameterSnapshot& snapshot,
     return current;
 }
 
+/** @brief Write a single derivative or add it to the batch gradient.
+ *
+ *  A weight derivative is rounded and checked by finite_product before
+ *  reaching this function. Do not fuse that product with the reduction:
+ *  preserve the original separately rounded derivative followed by
+ *  finite_fma(1, derivative, accumulator), including overflow and zero
+ *  sign behavior. Select the destination policy once per reverse sweep.
+ */
+template<bool Accumulate>
+void write_parameter_gradient(double& destination, double derivative) {
+    if constexpr (Accumulate)
+        destination = finite_fma(1.0, derivative, destination);
+    else
+        destination = derivative;
+}
+
 /** @brief Reverse sweep of a trace produced for this same frozen snapshot.
  *  Dense backpropagation follows the chain rule as in
  *  @cite Rumelhart1986Backpropagation and the reverse-mode formulation
  *  in @cite Baydin2018AutomaticDifferentiation.
- *  The caller validates dimensions and cotangents before entry.
+ *  The caller validates dimensions and cotangents before entry and owns
+ *  the parameter destination in canonical layout. In accumulation mode
+ *  the destination holds the prior samples' reduced gradient. It is
+ *  local to the operation, so a failed sweep never publishes partial data.
  */
-NeuralGradientResult reverse_trace(
+template<bool Accumulate>
+std::vector<double> reverse_trace(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<double>& input,
     const ForwardTraceBatch& layout,
     std::span<const double> row,
     const std::vector<double>& cotangent,
-    LayerScratch& scratch) {
+    LayerScratch& scratch,
+    std::span<double> parameter_gradient) {
     const auto& layers = snapshot.network().layers();
     const auto& parameters = snapshot.values();
 
-    NeuralGradientResult result{
-        std::vector<double>(snapshot.network().input_dimension(), 0.0),
-        std::vector<double>(snapshot.network().parameter_count(), 0.0)};
+    std::vector<double> input_gradient(snapshot.network().input_dimension(), 0.0);
     std::span<const double> upstream(cotangent);
     for (std::size_t index = layers.size(); index-- > 0;) {
         const auto& layer = layers[index];
         auto previous = index == 0u
-                            ? std::span<double>(result.input_gradient)
+                            ? std::span<double>(input_gradient)
                             : scratch.hidden(index - 1u, layer.inputs);
         // Accumulation must start at positive zero for each layer and
         // sample; no value from an earlier use of this slot may survive.
@@ -289,18 +308,20 @@ NeuralGradientResult reverse_trace(
             const double local = activation_derivative(
                 layer.activation, preactivated[o], activated[o]);
             const double delta = finite_product(upstream[o], local);
-            result.parameter_gradient[layer.biases_offset + o] = delta;
+            write_parameter_gradient<Accumulate>(
+                parameter_gradient[layer.biases_offset + o], delta);
             const std::size_t weight_offset = layer.weights_offset + o * layer.inputs;
             for (std::size_t i = 0; i < layer.inputs; ++i) {
-                result.parameter_gradient[weight_offset + i] =
-                    finite_product(delta, layer_input[i]);
+                write_parameter_gradient<Accumulate>(
+                    parameter_gradient[weight_offset + i],
+                    finite_product(delta, layer_input[i]));
                 previous[i] = finite_fma(
                     parameters[weight_offset + i], delta, previous[i]);
             }
         }
         upstream = previous;
     }
-    return result;
+    return input_gradient;
 }
 
 NeuralGradientResult differentiate_validated(
@@ -311,7 +332,10 @@ NeuralGradientResult differentiate_validated(
     auto row = trace.sample(0);
     (void)forward_traced(snapshot, input, trace, row);
     LayerScratch scratch(snapshot.network());
-    return reverse_trace(snapshot, input, trace, row, cotangent, scratch);
+    std::vector<double> parameter_gradient(snapshot.network().parameter_count(), 0.0);
+    auto input_gradient = reverse_trace<false>(
+        snapshot, input, trace, row, cotangent, scratch, parameter_gradient);
+    return {std::move(input_gradient), std::move(parameter_gradient)};
 }
 
 } // namespace
@@ -400,13 +424,12 @@ NeuralBatchGradientResult differentiate_batch_impl(
         if (scratch)
             (void)forward_traced(snapshot, inputs[n], *scratch, scratch->sample(0));
         const auto& layout = traces ? *traces : *scratch;
-        auto gradient = reverse_trace(snapshot, inputs[n], layout,
-                                      layout.sample(traces ? n : 0u),
-                                      output_cotangents[n], reverse_scratch);
-        result.input_gradients.push_back(std::move(gradient.input_gradient));
-        for (std::size_t p = 0; p < result.parameter_gradient.size(); ++p)
-            result.parameter_gradient[p] = finite_fma(
-                1.0, gradient.parameter_gradient[p], result.parameter_gradient[p]);
+        // Each parameter is visited exactly once in a sample. Its
+        // reduction order remains sample-major even though distinct
+        // parameters are now reduced during the reverse sweep.
+        result.input_gradients.push_back(reverse_trace<true>(
+            snapshot, inputs[n], layout, layout.sample(traces ? n : 0u),
+            output_cotangents[n], reverse_scratch, result.parameter_gradient));
     }
     if (reduction == NeuralGradientReduction::Mean) {
         const double divisor = static_cast<double>(inputs.size());

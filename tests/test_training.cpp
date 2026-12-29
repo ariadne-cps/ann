@@ -537,6 +537,28 @@ class TestTraining : public Testing::ContextFixture {
         ARIADNE_TESTING_PROVE(after.second_moment == before.second_moment);
     }
 
+    void test_batch_reduction_failure_is_atomic() {
+        NeuralTrainingSession trainer(affine(0.0, 0.0), sgd());
+        // Establish nonzero optimizer state without changing the weight:
+        // the first step updates only the bias.
+        (void)trainer.train_batch({{0.0}}, {{-1.0}});
+        const auto before = trainer.export_checkpoint();
+        const std::vector<std::vector<double>> inputs{{1e308}, {1e308}};
+        const std::vector<std::vector<double>> targets{{-1.1}, {-1.1}};
+        ARIADNE_TESTING_PROVE(std::isfinite(trainer.loss_batch(inputs, targets)));
+        // The bias is approximately -0.1; each weight derivative is
+        // finite (near 1e308), but their unscaled sum overflows.
+        ARIADNE_TESTING_EXPECT_THROWS(
+            std::overflow_error, trainer.train_batch(inputs, targets));
+        const auto after = trainer.export_checkpoint();
+        ARIADNE_TESTING_EXPECT_EQUAL(after.steps, before.steps);
+        ARIADNE_TESTING_PROVE(after.snapshot.values() == before.snapshot.values());
+        ARIADNE_TESTING_PROVE(after.first_moment == before.first_moment);
+        ARIADNE_TESTING_PROVE(after.second_moment == before.second_moment);
+        (void)trainer.train_batch({{0.0}}, {{0.0}});
+        ARIADNE_TESTING_EXPECT_EQUAL(trainer.steps(), before.steps + 1u);
+    }
+
     void test_validation_and_failure_atomicity() {
         auto opt = sgd();
         opt.learning_rate = 0.0;
@@ -585,6 +607,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_head_replacement_and_fine_tuning);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_invalid_freeze_and_head);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_reuses_forward_semantics);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_batch_reduction_failure_is_atomic);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_validation_and_failure_atomicity);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }

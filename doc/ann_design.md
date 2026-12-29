@@ -1233,7 +1233,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E0 | Benchmark suite, baseline and profiling | Initial local evidence gate completed; expanded scalability qualification remains in E8–E12 |
 | E1 | Reuse forward trace during training | Implemented; 18 available CI checks passed and paired local benchmark reviewed; small-batch anomaly tracked in E2/E12 qualification |
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
-| E3 | Selective backpropagation and direct gradient accumulation | Planned |
+| E3 | Selective backpropagation and direct gradient accumulation | In progress: E3a direct batch accumulation implemented; CI, selective derivative contract and local qualification pending |
 | E4 | Shared native matrix/vector primitives | Planned |
 | E5 | Portable and SIMD microkernels | Planned |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
@@ -2035,3 +2035,54 @@ checks on otherwise computed derivatives. Final full-matrix
 qualification and residual case investigation remain in E12.
 Evidence-only commit; no new engine implementation, CI benchmark
 execution or external CPU backend.
+
+### E3a direct batch parameter-gradient accumulation (2026-12-29)
+
+Use one canonical parameter-gradient destination for the batch, initialized
+once to positive zero. The same attributed reverse sweep writes a
+standalone VJP or accumulates into the batch destination through a
+compile-time write policy. A sample's weight derivative still uses
+finite_product(delta, activation), rounded and checked separately;
+batch accumulation still uses finite_fma(1, derivative, accumulator).
+Do not replace these with fma(delta, activation, accumulator).
+Bias derivatives follow the same write policy. The per-parameter sample
+order, input-adjoint arithmetic and sum-then-divide Mean are unchanged.
+Each parameter is visited exactly once per sample. Reduction of different
+parameters now interleaves with the reverse sweep, so if multiple
+arithmetic failures coexist the first reported overflow diagnostic may
+differ; all are still overflow_error and no partial result is exported.
+The destination is operation-local; optimizer and checkpoint updates
+remain transactional. No public API or canonical representation changes.
+
+Remove the full temporary parameter vector and separate full-vector
+reduction pass for every batch sample (including training), not the
+owning gradient returned by a standalone VJP. Based on the E2 evidence
+recorded in this plan, the 192 temporary allocations of 281632 bytes
+in the Quadrotor B64 three-trial VJP/training profiles are the specific
+target: 54073344 requested bytes attributable to that temporary.
+This is a structural prediction, not a measured reduction in total
+allocation bytes, peak RSS or elapsed time. The public batch result
+still owns input gradients; the private training path still calculates
+and stores them and all frozen-layer derivatives. E3b will first
+separate requested output storage from derivative checks; any
+elision of arithmetic that could formerly throw needs an explicit
+contract, not an implicit change in failure semantics. E9 remains
+responsible for Jacobian algorithm improvements.
+
+C++ regressions cover separate product rounding versus fused reduction,
+per-parameter sample order, signed zero of standalone versus batch
+gradients, overflow in individual products even when fusion could
+hide it, overflow of the unscaled Sum and Mean, and a successful
+subsequent VJP after failure. Add a training rollback check after an
+already completed update: finite loss and individually finite weight
+derivatives whose batch sum overflows, unchanged snapshot/moments/step
+counter and successful subsequent update. Existing independent
+derivative oracles and training/checkpoint tests remain applicable.
+
+Parent ed934af2736eafbacf47709218d4d5ef636aa8f0 had all 18 returned
+CI checks successful, Format not returned. New E3a CI pending. No
+local benchmark or allocation measurement performed here. E3 local
+qualification remains planned after the selective-output increment;
+compare E2 and cumulative OLD, retaining the isolated Pendulum and
+Cartpole cases and matched allocation evidence. No performance tests
+in CI, no external CPU runtime.

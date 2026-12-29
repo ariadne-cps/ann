@@ -142,6 +142,52 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         }
     }
 
+    void test_direct_accumulation_rounding_and_failures() {
+        const NeuralExecutionSession session(NeuralParameterSnapshot(
+            NeuralNetwork(1, {{1, NeuralActivation::Identity}}), {0.0, 0.0}));
+
+        // The second weight product rounds to 1 before reduction.
+        // Fusing the product directly with -1 would give -2^-54 instead.
+        const double eps = std::ldexp(1.0, -27);
+        const auto rounded = session.differentiate_batch(
+            {{1.0}, {1.0 + eps}}, {{-1.0}, {1.0 - eps}});
+        ARIADNE_TESTING_EXPECT_EQUAL(rounded.parameter_gradient[0], 0.0);
+        ARIADNE_TESTING_EXPECT_EQUAL(rounded.parameter_gradient[1], -eps);
+
+        // Each parameter must receive samples in their original order.
+        const auto ordered = session.differentiate_batch(
+            {{1.0}, {1.0}, {1.0}}, {{1e16}, {1.0}, {-1e16}});
+        ARIADNE_TESTING_EXPECT_EQUAL(ordered.parameter_gradient[0], 0.0);
+        ARIADNE_TESTING_EXPECT_EQUAL(ordered.parameter_gradient[1], 0.0);
+
+        // Standalone VJP writes the derivative, whereas batch VJP
+        // reduces it into an initially positive zero, even for B=1.
+        const auto single = session.differentiate({1.0}, {-0.0});
+        const auto batch = session.differentiate_batch({{1.0}}, {{-0.0}});
+        for (std::size_t p = 0; p < single.parameter_gradient.size(); ++p) {
+            ARIADNE_TESTING_PROVE(std::signbit(single.parameter_gradient[p]));
+            ARIADNE_TESTING_EXPECT_EQUAL(batch.parameter_gradient[p], 0.0);
+            ARIADNE_TESTING_PROVE(!std::signbit(batch.parameter_gradient[p]));
+        }
+
+        // A nonfinite individual product must throw, even if a fused
+        // accumulation with an earlier sample would yield a finite value.
+        ARIADNE_TESTING_EXPECT_THROWS(
+            std::overflow_error,
+            session.differentiate_batch({{1e308}, {1e308}}, {{-1.0}, {2.0}}));
+        // Finite individual products may still overflow the sum. Mean
+        // retains the existing sum-then-divide semantics.
+        for (const auto reduction: {NeuralGradientReduction::Sum, NeuralGradientReduction::Mean}) {
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::overflow_error,
+                session.differentiate_batch({{1e308}, {1e308}}, {{1.0}, {1.0}}, reduction));
+        }
+        // A failure cannot contaminate the next call on the same session.
+        const auto recovered = session.differentiate_batch({{2.0}}, {{3.0}});
+        ARIADNE_TESTING_EXPECT_EQUAL(recovered.parameter_gradient[0], 6.0);
+        ARIADNE_TESTING_EXPECT_EQUAL(recovered.parameter_gradient[1], 3.0);
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -248,6 +294,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_affine_vjp_and_jacobian);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_sum_mean_and_empty);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_variable_width_trace_batch_reuse);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_direct_accumulation_rounding_and_failures);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);
