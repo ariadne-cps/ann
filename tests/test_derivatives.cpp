@@ -35,6 +35,7 @@
 
 #include "ariadne-ann.hpp"
 #include "ariadne-testing.hpp"
+#include "../src/dense_kernels.hpp"
 
 using namespace Ariadne;
 
@@ -188,6 +189,43 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         ARIADNE_TESTING_EXPECT_EQUAL(recovered.parameter_gradient[1], 3.0);
     }
 
+    void test_checked_dense_row_primitives() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        const std::vector<double> weights{2.0, -3.0, 4.0};
+        const std::vector<double> input{1.0, 2.0, -1.0};
+        ARIADNE_TESTING_EXPECT_EQUAL(Kernel::affine_row(weights, input, 5.0), -3.0);
+
+        // A bias is the initial accumulator, not an independent final add.
+        const std::vector<double> ones{1.0, 1.0};
+        const std::vector<double> cancel{-1e16, 1.0};
+        ARIADNE_TESTING_EXPECT_EQUAL(Kernel::affine_row(ones, cancel, 1e16), 1.0);
+        const std::vector<double> large{1e308, -1e308};
+        ARIADNE_TESTING_EXPECT_THROWS(
+            std::overflow_error, Kernel::affine_row(ones, large, 1e308));
+
+        std::vector<double> gradient{9.0, 9.0, 9.0};
+        std::vector<double> previous{1.0, -1.0, 2.0};
+        Kernel::reverse_row<false>(weights, input, 2.0, gradient, previous);
+        ARIADNE_TESTING_PROVE((gradient == std::vector<double>{2.0, 4.0, -2.0}));
+        ARIADNE_TESTING_PROVE((previous == std::vector<double>{5.0, -7.0, 10.0}));
+        Kernel::reverse_row<true>(weights, input, -1.0, gradient, previous);
+        ARIADNE_TESTING_PROVE((gradient == std::vector<double>{1.0, 2.0, -1.0}));
+        ARIADNE_TESTING_PROVE((previous == std::vector<double>{3.0, -4.0, 6.0}));
+
+        // Widths not divisible by common SIMD lane counts are intentional.
+        // A derivative product must be checked before its reduction.
+        const std::vector<double> zero{0.0};
+        const std::vector<double> huge{1e308};
+        std::vector<double> reduced{-1e308};
+        std::vector<double> adjoint{0.0};
+        ARIADNE_TESTING_EXPECT_THROWS(
+            std::overflow_error, Kernel::reverse_row<true>(zero, huge, 2.0, reduced, adjoint));
+        // Finite products but an overflowing adjoint must also be rejected.
+        reduced[0] = 0.0;
+        ARIADNE_TESTING_EXPECT_THROWS(
+            std::overflow_error, Kernel::reverse_row<false>(huge, zero, 2.0, reduced, adjoint));
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -295,6 +333,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_sum_mean_and_empty);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_variable_width_trace_batch_reuse);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_direct_accumulation_rounding_and_failures);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_checked_dense_row_primitives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);

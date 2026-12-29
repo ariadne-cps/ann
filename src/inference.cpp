@@ -27,6 +27,7 @@
  */
 
 #include "ann/inference.hpp"
+#include "dense_kernels.hpp"
 #include "training_forward.hpp"
 
 #include <algorithm>
@@ -72,20 +73,6 @@ double activation_derivative(NeuralActivation activation,
         [](double pre, double) { return sigmoid(pre); },
     };
     return table[static_cast<unsigned>(activation)](preactivation, activated);
-}
-
-double finite_product(double lhs, double rhs) {
-    const double value = lhs * rhs;
-    if (!std::isfinite(value))
-        throw std::overflow_error("Non-finite neural gradient product");
-    return value;
-}
-
-double finite_fma(double lhs, double rhs, double initial) {
-    const double value = std::fma(lhs, rhs, initial);
-    if (!std::isfinite(value))
-        throw std::overflow_error("Non-finite neural arithmetic result");
-    return value;
 }
 
 void validate_input(const NeuralNetwork& network,
@@ -175,11 +162,12 @@ void forward_layer(const std::vector<double>& parameters,
                    std::span<const double> current,
                    std::span<double> next,
                    std::span<double> preactivation = {}) {
+    const std::span<const double> values(parameters);
     for (std::size_t output = 0; output < layer.outputs; ++output) {
-        double sum = parameters[layer.biases_offset + output];
         const std::size_t offset = layer.weights_offset + output * layer.inputs;
-        for (std::size_t feature = 0; feature < layer.inputs; ++feature)
-            sum = finite_fma(parameters[offset + feature], current[feature], sum);
+        const double sum = DenseKernel::affine_row(
+            values.subspan(offset, layer.inputs), current,
+            parameters[layer.biases_offset + output]);
         if (!preactivation.empty())
             preactivation[output] = sum;
         // Finite bias plus finite_fma accumulation; every supported
@@ -252,22 +240,6 @@ std::span<const double> forward_traced(const NeuralParameterSnapshot& snapshot,
     return current;
 }
 
-/** @brief Write a single derivative or add it to the batch gradient.
- *
- *  A weight derivative is rounded and checked by finite_product before
- *  reaching this function. Do not fuse that product with the reduction:
- *  preserve the original separately rounded derivative followed by
- *  finite_fma(1, derivative, accumulator), including overflow and zero
- *  sign behavior. Select the destination policy once per reverse sweep.
- */
-template<bool Accumulate>
-void write_parameter_gradient(double& destination, double derivative) {
-    if constexpr (Accumulate)
-        destination = finite_fma(1.0, derivative, destination);
-    else
-        destination = derivative;
-}
-
 /** @brief Reverse sweep of a trace produced for this same frozen snapshot.
  *  Dense backpropagation follows the chain rule as in
  *  @cite Rumelhart1986Backpropagation and the reverse-mode formulation
@@ -290,7 +262,7 @@ void reverse_trace(
     std::span<double> parameter_gradient,
     std::span<double> input_gradient) {
     const auto& layers = snapshot.network().layers();
-    const auto& parameters = snapshot.values();
+    const std::span<const double> parameters(snapshot.values());
 
     std::span<const double> upstream(cotangent);
     for (std::size_t index = layers.size(); index-- > 0;) {
@@ -309,17 +281,13 @@ void reverse_trace(
         for (std::size_t o = 0; o < layer.outputs; ++o) {
             const double local = activation_derivative(
                 layer.activation, preactivated[o], activated[o]);
-            const double delta = finite_product(upstream[o], local);
-            write_parameter_gradient<Accumulate>(
+            const double delta = DenseKernel::finite_product(upstream[o], local);
+            DenseKernel::write_gradient<Accumulate>(
                 parameter_gradient[layer.biases_offset + o], delta);
             const std::size_t weight_offset = layer.weights_offset + o * layer.inputs;
-            for (std::size_t i = 0; i < layer.inputs; ++i) {
-                write_parameter_gradient<Accumulate>(
-                    parameter_gradient[weight_offset + i],
-                    finite_product(delta, layer_input[i]));
-                previous[i] = finite_fma(
-                    parameters[weight_offset + i], delta, previous[i]);
-            }
+            DenseKernel::reverse_row<Accumulate>(
+                parameters.subspan(weight_offset, layer.inputs), layer_input, delta,
+                parameter_gradient.subspan(weight_offset, layer.inputs), previous);
         }
         upstream = previous;
     }

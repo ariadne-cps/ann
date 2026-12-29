@@ -1234,7 +1234,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E1 | Reuse forward trace during training | Implemented; 18 available CI checks passed and paired local benchmark reviewed; small-batch anomaly tracked in E2/E12 qualification |
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
-| E4 | Shared native matrix/vector primitives | Planned |
+| E4 | Shared native matrix/vector primitives | In progress: E4a checked scalar row primitives implemented; E4b isolated kernel benchmark and matched qualification pending |
 | E5 | Portable and SIMD microkernels | Planned |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
@@ -2280,3 +2280,52 @@ accumulation, verify primary literature before introducing new
 numerical methods and attribute at implementation sites. Final
 full-matrix, small-control and scalability qualification remains
 in E12. Evidence-only commit, no engine changes or CI benchmarks.
+
+### E4a shared scalar dense kernel boundary (2026-12-29)
+
+Extract the hot arithmetic from inference.cpp into private header
+src/dense_kernels.hpp, namespace Ariadne::NeuralCpu::DenseKernel.
+Inline scalar reference primitives use non-owning contiguous spans:
+affine_row is an ordered, bias-initialized dot product; reverse_row
+is a fused contribution to the transposed matrix-vector product
+and rank-one parameter-gradient update, with compile-time write or
+accumulate policy. Bias derivatives use the same gradient write
+policy. The dense layer drivers retain canonical row-major parameter
+storage, activation order, trace/scratch ownership, sample order and
+optimizer transactions. Both traced and inference-only forward use
+affine_row, all VJP and training reverse use reverse_row. No external
+BLAS, public tensor API, allocation, SIMD, reassociation, alternative
+reduction order or runtime dispatch is introduced in E4a. Row-level
+boundaries allow E5 to optimize independent feature lanes in reverse
+while retaining sequential dot accumulation unless a separately
+approved numerical contract permits otherwise. E6 owns packing and
+cache blocking. Do not equate this scalar row abstraction with a
+complete general GEMM implementation or claim an immediate speedup.
+
+Keep each checked FMA, separately rounded/checked gradient product,
+and the existing interleaving within a reverse row. Shape and
+nonaliasing preconditions are private and satisfied by the validated
+network and operation-local spans. No additional unchecked public API.
+If arithmetic fails partial internal destinations are discarded.
+Reference the original BLAS report by Lawson et al. (1977), NASA
+NTRS 19780018835/SAND77-0898, and Level 2 BLAS article by Dongarra
+et al. (1988), ACM TOMS 14(1), 1-17, DOI 10.1145/42288.42291.
+Bibliographic details checked against NASA and ORNL institutional
+records; attribution is attached to the primitives in Doxygen.
+These are original ANN-specific checked adaptations, not copied
+BLAS implementation code or claims of BLAS-compatible semantics.
+
+Direct C++ tests cover the scalar row boundary with odd feature
+widths, bias-initialized cancellation, intermediate overflow,
+overwrite versus accumulation, nonfinite separate products and
+nonfinite input-adjoint accumulation. Existing full-engine tests
+remain the end-to-end semantic checks. Parent 4ea845af379f4cf438630580879b1826469d82eb
+had all 18 returned CI checks green, no Format reported. New
+implementation CI pending; no local compilation or timing claimed.
+E4b next: add isolated reproducible row-kernel benchmarks for
+forward and reverse, including short, odd and representative ANN
+widths, using the existing Benchmarking runner and correctness
+checks outside timing. Establish E4 scalar baseline and compare
+E3/E4 end-to-end in local Release before introducing E5 SIMD;
+avoid interpreting abstraction overhead as an algorithmic gain.
+No performance execution in CI.
