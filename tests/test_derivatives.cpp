@@ -26,7 +26,9 @@
  *  @brief Test input and parameter gradients.
  */
 
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -226,6 +228,85 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
             std::overflow_error, Kernel::reverse_row<false>(huge, zero, 2.0, reduced, adjoint));
     }
 
+    void test_portable_reverse_tile_equivalence() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        const double eps = std::ldexp(1.0, -27);
+        const double tiny = std::numeric_limits<double>::denorm_min();
+        const std::vector<double> data{0.0, -0.0, 1.0 + eps, -1.0,
+                                       tiny, -tiny, 1e300, -1e-300, 0.375};
+        // Include empty, short, exact tile and nonmultiple widths.
+        // Offset all spans by one element and preserve end sentinels.
+        for (std::size_t width: {0u, 1u, 2u, 3u, 4u, 5u, 7u, 8u, 9u,
+                                 15u, 16u, 17u, 31u, 32u, 127u, 128u}) {
+            std::vector<double> weights(width + 2u), input(width + 2u);
+            for (std::size_t i = 0; i < width + 2u; ++i) {
+                weights[i] = data[(i + 3u) % data.size()];
+                input[i] = data[i % data.size()];
+            }
+            const auto w = std::span<const double>(weights).subspan(1u, width);
+            const auto x = std::span<const double>(input).subspan(1u, width);
+            const auto compare = [&]<bool Accumulate> {
+                std::vector<double> scalar_gradient(width + 2u, -1.0);
+                std::vector<double> scalar_previous(width + 2u, -0.0);
+                auto portable_gradient = scalar_gradient;
+                auto portable_previous = scalar_previous;
+                for (double delta: {1.0 - eps, -0.0, -0.5, 0.25}) {
+                    Kernel::reverse_row_scalar<Accumulate>(
+                        w, x, delta,
+                        std::span<double>(scalar_gradient).subspan(1u, width),
+                        std::span<double>(scalar_previous).subspan(1u, width));
+                    Kernel::reverse_row_portable<Accumulate>(
+                        w, x, delta,
+                        std::span<double>(portable_gradient).subspan(1u, width),
+                        std::span<double>(portable_previous).subspan(1u, width));
+                    for (std::size_t i = 0; i < width + 2u; ++i) {
+                        ARIADNE_TESTING_EXPECT_EQUAL(
+                            std::bit_cast<std::uint64_t>(scalar_gradient[i]),
+                            std::bit_cast<std::uint64_t>(portable_gradient[i]));
+                        ARIADNE_TESTING_EXPECT_EQUAL(
+                            std::bit_cast<std::uint64_t>(scalar_previous[i]),
+                            std::bit_cast<std::uint64_t>(portable_previous[i]));
+                    }
+                }
+            };
+            compare.template operator()<false>();
+            compare.template operator()<true>();
+        }
+    }
+
+    void test_portable_reverse_tile_overflow() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        // Exercise every lane of two complete tiles and the scalar tail.
+        for (std::size_t bad = 0; bad < 9u; ++bad) {
+            std::vector<double> weights(9u, 0.0), input(9u, 0.0);
+            std::vector<double> gradient(9u, 0.0), previous(9u, 0.0);
+            input[bad] = 1e308;
+            gradient[bad] = -1e308;
+            // Overflow in the product must not be hidden by reduction.
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::overflow_error,
+                Kernel::reverse_row_portable<true>(weights, input, 2.0, gradient, previous));
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::overflow_error,
+                Kernel::reverse_row_portable<false>(weights, input, 2.0, gradient, previous));
+            // Finite product but nonfinite accumulated gradient.
+            gradient.assign(9u, 0.0);
+            previous.assign(9u, 0.0);
+            gradient[bad] = 1e308;
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::overflow_error,
+                Kernel::reverse_row_portable<true>(weights, input, 1.0, gradient, previous));
+            // Finite gradient but nonfinite previous adjoint.
+            input.assign(9u, 0.0);
+            gradient.assign(9u, 0.0);
+            previous.assign(9u, 0.0);
+            weights[bad] = 1e308;
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::overflow_error,
+                Kernel::reverse_row_portable<false>(weights, input, 2.0, gradient, previous));
+        }
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -334,6 +415,8 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_variable_width_trace_batch_reuse);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_direct_accumulation_rounding_and_failures);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_checked_dense_row_primitives);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_portable_reverse_tile_equivalence);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_portable_reverse_tile_overflow);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);

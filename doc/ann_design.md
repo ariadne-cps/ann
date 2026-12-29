@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | Planned |
+| E5 | Portable and SIMD microkernels | In progress: E5a scalar oracle and portable four-feature candidate implemented; ISA candidates, dispatch and local qualification pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -2484,3 +2484,60 @@ widths, exceptional operands and tail handling. No additional
 local measurement required before implementing E5, but matched
 remeasurement is required before qualifying E5. Evidence-only
 commit; no engine change, no CI performance execution.
+
+### E5a portable reverse microkernel and explicit scalar oracle (2026-12-29)
+
+Operational sequence: E5a portable microkernel and scalar reference;
+E5b ARM NEON reverse; E5c x86 reverse SIMD with safe ISA selection;
+E5d forward parallelism across independent output/sample accumulators;
+E5e dispatch and matched qualification. E6 owns packing and cache blocking.
+No external CPU backend, fast-math or reassociation. Do not equate
+source-level tiling with a measured speedup or generated SIMD.
+
+Rename the unchanged scalar reverse row internally to reverse_row_scalar
+and retain it as the reference and tail. Add a portable four-feature
+candidate that groups independent lanes by arithmetic phase: separately
+rounded gradient products and their finite checks, optional original
+FMA(1, product, accumulator) and finite checks, then adjoint FMAs and
+finite checks. Fixed-size local arrays, no heap allocation, no horizontal
+reduction, no alignment assumption, no new numerical formula. The same
+per-parameter sample order and per-adjoint output order are retained.
+The compiler may or may not vectorize the phases. A tile may detect a
+different first overflow than the scalar feature-by-feature traversal,
+but every nonfinite intermediate still causes overflow_error, and no
+partial result escapes the operation. Existing BLAS/backpropagation
+references apply at the microkernel implementation site; grouping is
+an original ANN adaptation of those independent operations, not copied
+library code. Forward affine dot order is unchanged.
+
+Keep reverse_row (the engine entry point) on the scalar reference
+for this increment, pending candidate qualification; do not force
+a potentially slower portable path onto all architectures. The
+new candidate is directly executable in tests and in the hot-row
+benchmark. Add --reverse-kernel selected/scalar/portable, with
+compile-time selection in the timed loop and the choice recorded
+on stderr. Retain the E4 CSV schema, operands, verification,
+iteration normalization and forward workload. The default engine
+collector continues to measure the selected implementation.
+Future E5 candidates should use this same benchmark interface.
+
+Add bitwise scalar/candidate comparison for both write modes,
+multiple successive deltas, signed zero, subnormal and widely
+varying finite magnitudes, offset spans, empty/short/exact/odd widths
+and sentinels. Check gradient product overflow (including when
+a fused reduction could hide it), gradient sum overflow, and
+adjoint overflow in each lane and the scalar tail. Existing full
+engine tests continue to exercise the scalar production path.
+Inspect generated instructions in later ISA qualification before
+asserting vectorization, and repeat scalar/candidate measurements
+with matched compiler settings, alternating launches and isolated
+short cases. No timing run in CI and no local performance claim.
+
+Parent 35ca24c850c8588fa7506e560efb1a57bac1bfad had all 18 returned
+CI checks successful; Format not returned. New E5a CI pending.
+E5b next: explicit ARM64 NEON candidate for independent reverse
+lanes, with strict finite checks and scalar remainder, verified
+architecture/toolchain support and bitwise/error comparison to
+the scalar oracle. Local qualification remains planned after
+the ISA candidates and forward work; no change to default engine
+selection in E5a.

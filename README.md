@@ -335,3 +335,21 @@ timer; row calls and the small loop/observation overhead are inside.
 This is hot-row arithmetic, not a cold-cache, matrix throughput or
 end-to-end training measurement. Compare identical arguments and compiler
 settings across revisions. CI builds the executable but does not measure it.
+
+### Native portable reverse microkernel (E5)
+
+The hot-row benchmark can select a reverse implementation independently of
+the production choice: `--reverse-kernel selected` (default), `scalar` or
+`portable`. The affine row workload and CSV columns are unchanged; the
+selected reverse implementation is reported on stderr. The portable
+candidate uses four independent feature lanes and the scalar remainder.
+It is not enabled for engine calls pending qualification. For example:
+
+```sh
+./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --reverse-kernel scalar --width 127 --iterations 4096 --warmups 3 --samples 11
+./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --reverse-kernel portable --width 127 --iterations 4096 --warmups 3 --samples 11
+```
+
+Compare equal workloads in repeated alternating process order; retain
+stderr and executable identity. Short-width variability requires separate
+investigation; do not infer SIMD instruction use from source tiling.

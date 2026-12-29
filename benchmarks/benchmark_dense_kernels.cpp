@@ -31,6 +31,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 #include "../src/dense_kernels.hpp"
@@ -43,10 +44,13 @@ using namespace Ariadne;
 namespace Bench = Ariadne::Benchmarking;
 namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
 
+enum class ReverseImplementation { Selected, Scalar, Portable };
+
 struct Options {
     unsigned width = 0u;
     unsigned samples = 11u;
     unsigned iterations = 4096u;
+    ReverseImplementation implementation = ReverseImplementation::Selected;
 };
 
 // Bounded dyadic data make the oracle exact, including across all
@@ -105,9 +109,15 @@ void run(std::size_t width, const Bench::Runner& runner, const Options& options)
         std::fill(gradient.begin(), gradient.end(), 0.125);
         std::fill(previous.begin(), previous.end(), -0.25);
     };
-    const auto work_reverse = [&]<bool Accumulate> {
+    const auto work_reverse = [&]<bool Accumulate, ReverseImplementation Implementation> {
         for (std::size_t n = 0; n < options.iterations; ++n) {
-            Kernel::reverse_row<Accumulate>(weights, input, coefficient(n), gradient, previous);
+            const double delta = coefficient(n);
+            if constexpr (Implementation == ReverseImplementation::Portable)
+                Kernel::reverse_row_portable<Accumulate>(weights, input, delta, gradient, previous);
+            else if constexpr (Implementation == ReverseImplementation::Scalar)
+                Kernel::reverse_row_scalar<Accumulate>(weights, input, delta, gradient, previous);
+            else
+                Kernel::reverse_row<Accumulate>(weights, input, delta, gradient, previous);
             // Keep each row's observable writes in the timed operation.
             Bench::keep_alive(gradient.front());
             Bench::keep_alive(previous.front());
@@ -123,12 +133,25 @@ void run(std::size_t width, const Bench::Runner& runner, const Options& options)
                 throw std::runtime_error("incorrect reverse row benchmark result");
         }
     };
-    report("reverse_write", prepare_reverse,
-           [&] { work_reverse.template operator()<false>(); },
-           [&] { verify_reverse(false); });
-    report("reverse_accumulate", prepare_reverse,
-           [&] { work_reverse.template operator()<true>(); },
-           [&] { verify_reverse(true); });
+    const auto report_reverse = [&]<ReverseImplementation Implementation> {
+        report("reverse_write", prepare_reverse,
+               [&] { work_reverse.template operator()<false, Implementation>(); },
+               [&] { verify_reverse(false); });
+        report("reverse_accumulate", prepare_reverse,
+               [&] { work_reverse.template operator()<true, Implementation>(); },
+               [&] { verify_reverse(true); });
+    };
+    switch (options.implementation) {
+        case ReverseImplementation::Selected:
+            report_reverse.template operator()<ReverseImplementation::Selected>();
+            break;
+        case ReverseImplementation::Scalar:
+            report_reverse.template operator()<ReverseImplementation::Scalar>();
+            break;
+        case ReverseImplementation::Portable:
+            report_reverse.template operator()<ReverseImplementation::Portable>();
+            break;
+    }
 }
 } // namespace
 
@@ -160,6 +183,18 @@ int main(int argc, const char* argv[]) {
                     throw std::invalid_argument("iteration count out of range");
                 return [&options, n] { options.iterations = n; };
             }));
+        parsers.append(make_valued_argument_parser(
+            "", "reverse-kernel", "Reverse implementation: selected, scalar, portable",
+            [&options](const String& value) -> VoidFunction {
+                const std::string name(value);
+                if (name == "selected")
+                    return [&options] { options.implementation = ReverseImplementation::Selected; };
+                if (name == "scalar")
+                    return [&options] { options.implementation = ReverseImplementation::Scalar; };
+                if (name == "portable")
+                    return [&options] { options.implementation = ReverseImplementation::Portable; };
+                throw std::invalid_argument("unknown reverse implementation");
+            }));
         Bench::CommandLine cli;
         ThreadManager::instance();
         cli.add(threading_command_line_contribution());
@@ -169,6 +204,11 @@ int main(int argc, const char* argv[]) {
         if (ThreadManager::instance().concurrency() != 0u)
             throw std::invalid_argument("Sequential kernel benchmark: use --concurrency 0");
 
+        const char* implementation = options.implementation == ReverseImplementation::Portable
+                                         ? "portable" :
+                                     options.implementation == ReverseImplementation::Scalar
+                                         ? "scalar" : "selected";
+        std::cerr << "reverse_kernel," << implementation << '\n';
         const Bench::Runner runner(cli.warmups(), 1u);
         std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
         std::cout << "width,operation,iterations,median_ns_per_row,min_ns_per_row,"

@@ -25,7 +25,7 @@
 /** @file src/dense_kernels.hpp
  *  @brief Private, checked binary64 dense row kernels for the native CPU.
  *
- *  These are scalar reference primitives, adapted from the dot-product,
+ *  These are checked reference and candidate primitives, adapted from the dot-product,
  *  matrix-vector and rank-one operation families of the BLAS
  *  (@cite Lawson1977BasicLinearAlgebra, @cite Dongarra1988ExtendedBLAS).
  *  They do not call a BLAS library or implement the general BLAS contract:
@@ -35,7 +35,9 @@
 #ifndef ARIADNE_ANN_DENSE_KERNELS_HPP
 #define ARIADNE_ANN_DENSE_KERNELS_HPP
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <span>
 #include <stdexcept>
 
@@ -102,7 +104,7 @@ inline void write_gradient(double& destination, double derivative) {
  *  operation-local destinations may then contain partial results.
  */
 template<bool Accumulate>
-inline void reverse_row(std::span<const double> weights,
+inline void reverse_row_scalar(std::span<const double> weights,
                         std::span<const double> input, double delta,
                         std::span<double> gradient,
                         std::span<double> previous) {
@@ -110,6 +112,88 @@ inline void reverse_row(std::span<const double> weights,
         write_gradient<Accumulate>(gradient[i], finite_product(delta, input[i]));
         previous[i] = finite_fma(weights[i], delta, previous[i]);
     }
+}
+
+
+/** @brief Test every lane of a small portable tile without short-circuiting. */
+inline bool all_finite(const std::array<double, 4>& values) {
+    bool finite = true;
+    for (double value: values)
+        finite &= std::isfinite(value);
+    return finite;
+}
+
+/** @brief Four independent feature lanes of the checked reverse row.
+ *
+ *  This is an ANN-specific portable microkernel of the rank-one and
+ *  transposed matrix-vector contributions (@cite Dongarra1988ExtendedBLAS,
+ *  @cite Rumelhart1986Backpropagation). It is not a horizontal reduction.
+ *  Group the independent operations by phase to expose lane parallelism
+ *  to the compiler, without changing any lane's arithmetic. Keep product
+ *  rounding/checks separate from gradient accumulation. All intermediate
+ *  products and both kinds of accumulated results must be finite.
+ *  The first failing diagnostic may differ from the scalar feature order;
+ *  all failures throw overflow_error and discard the operation's result.
+ *  @pre Each pointer covers four elements; the row's nonaliasing
+ *  preconditions apply. No alignment beyond that of double is required.
+ */
+template<bool Accumulate>
+inline void reverse_tile4(const double* weights, const double* input,
+                          double delta, double* gradient, double* previous) {
+    std::array<double, 4> derivatives;
+    for (std::size_t lane = 0; lane < derivatives.size(); ++lane)
+        derivatives[lane] = delta * input[lane];
+    if (!all_finite(derivatives))
+        throw std::overflow_error("Non-finite neural gradient product");
+
+    if constexpr (Accumulate) {
+        for (std::size_t lane = 0; lane < derivatives.size(); ++lane)
+            derivatives[lane] = std::fma(1.0, derivatives[lane], gradient[lane]);
+        if (!all_finite(derivatives))
+            throw std::overflow_error("Non-finite neural arithmetic result");
+    }
+
+    std::array<double, 4> adjoints;
+    for (std::size_t lane = 0; lane < adjoints.size(); ++lane)
+        adjoints[lane] = std::fma(weights[lane], delta, previous[lane]);
+    if (!all_finite(adjoints))
+        throw std::overflow_error("Non-finite neural arithmetic result");
+
+    for (std::size_t lane = 0; lane < derivatives.size(); ++lane) {
+        gradient[lane] = derivatives[lane];
+        previous[lane] = adjoints[lane];
+    }
+}
+
+/** @brief Portable candidate using four-feature tiles and a scalar tail.
+ *  Same shape, aliasing and checked arithmetic contract as
+ *  reverse_row_scalar. Row and sample order are unchanged.
+ *  No explicit ISA instructions, allocation or horizontal reduction.
+ */
+template<bool Accumulate>
+inline void reverse_row_portable(std::span<const double> weights,
+                                 std::span<const double> input, double delta,
+                                 std::span<double> gradient,
+                                 std::span<double> previous) {
+    std::size_t offset = 0u;
+    for (; weights.size() - offset >= 4u; offset += 4u)
+        reverse_tile4<Accumulate>(weights.data() + offset, input.data() + offset,
+                                  delta, gradient.data() + offset,
+                                  previous.data() + offset);
+    reverse_row_scalar<Accumulate>(weights.subspan(offset), input.subspan(offset),
+                                   delta, gradient.subspan(offset),
+                                   previous.subspan(offset));
+}
+
+/** @brief Selected native reverse implementation.
+ *  Retain the scalar production path until candidates are qualified.
+ */
+template<bool Accumulate>
+inline void reverse_row(std::span<const double> weights,
+                        std::span<const double> input, double delta,
+                        std::span<double> gradient,
+                        std::span<double> previous) {
+    reverse_row_scalar<Accumulate>(weights, input, delta, gradient, previous);
 }
 
 } // namespace Ariadne::NeuralCpu::DenseKernel
