@@ -25,7 +25,9 @@
 /** @file benchmarks/benchmark_engine.cpp
  *  @brief Fixed-work native CPU baseline for controller-shaped networks.
  */
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstddef>
 #include <iostream>
 #include <stdexcept>
@@ -46,18 +48,26 @@ struct Shape {
     std::size_t inputs, width, depth, outputs;
 };
 
-void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner) {
+struct Options {
+    unsigned batch = 0u;
+    unsigned samples = 5u;
+    std::uint64_t seed = 42u;
+    std::string shape;
+};
+
+void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
+         const Options& selection, unsigned warmups) {
     std::vector<NeuralDenseLayerSpec> layers;
     for (std::size_t i = 0; i < shape.depth; ++i)
         layers.push_back({shape.width, NeuralActivation::Tanh});
     layers.push_back({shape.outputs, NeuralActivation::Identity});
     const auto initial = neural_initialize_parameters(
-        NeuralNetwork(shape.inputs, layers), 42u);
+        NeuralNetwork(shape.inputs, layers), selection.seed);
     std::vector<std::vector<double>> inputs(batch, std::vector<double>(shape.inputs));
     std::vector<std::vector<double>> targets(batch, std::vector<double>(shape.outputs));
     for (std::size_t n = 0; n < batch; ++n) {
         for (std::size_t i = 0; i < shape.inputs; ++i)
-            inputs[n][i] = std::sin(0.13 * static_cast<double>((n + 1u) * (i + 2u)));
+            inputs[n][i] = std::sin(0.13 * static_cast<double>((n + 1u) * (i + 2u)) + 0.01 * static_cast<double>(selection.seed % 101u));
         for (std::size_t o = 0; o < shape.outputs; ++o)
             targets[n][o] = std::tanh(inputs[n][o % shape.inputs] +
                                       0.3 * inputs[n][(o + 1u) % shape.inputs]);
@@ -68,13 +78,13 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner) {
     NeuralTrainingSession trainer(initial, options);
     const auto report = [&](const char* operation, auto work, auto prepare, auto verify) {
         Bench::Samples times;
-        for (unsigned trial = 0; trial < 7u; ++trial) {
+        for (unsigned trial = 0; trial < selection.samples + warmups; ++trial) {
             const auto measured = runner.run(operation, 1u, prepare, work, verify);
-            if (trial >= 2u)
+            if (trial >= warmups)
                 times.add(measured.values().at(0u));
         }
         std::cout << shape.name << ',' << initial.network().parameter_count()
-                  << ',' << batch << ',' << operation << ','
+                  << ',' << batch << ',' << selection.seed << ',' << operation << ','
                   << Bench::summarize(times).median << '\n';
     };
     std::vector<std::vector<double>> result;
@@ -131,15 +141,46 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner) {
 
 int main(int argc, const char* argv[]) {
     try {
+        Options selection;
+        List<ArgumentParser> parsers;
+        parsers.append(make_valued_argument_parser(
+            "b", "batch-size", "Single batch size (1..4096)",
+            [&selection](const String& value) -> VoidFunction {
+                const auto n = Bench::parse_unsigned<unsigned>(value);
+                if (n == 0u || n > 4096u)
+                    throw std::invalid_argument("batch size out of range");
+                return [&selection, n] { selection.batch = n; };
+            }));
+        parsers.append(make_valued_argument_parser(
+            "n", "samples", "Measured trials (3..51)",
+            [&selection](const String& value) -> VoidFunction {
+                const auto n = Bench::parse_unsigned<unsigned>(value);
+                if (n < 3u || n > 51u)
+                    throw std::invalid_argument("sample count out of range");
+                return [&selection, n] { selection.samples = n; };
+            }));
+        parsers.append(make_valued_argument_parser(
+            "", "seed", "Model and workload seed",
+            [&selection](const String& value) -> VoidFunction {
+                const auto n = Bench::parse_unsigned<std::uint64_t>(value);
+                return [&selection, n] { selection.seed = n; };
+            }));
+        parsers.append(make_valued_argument_parser(
+            "", "shape", "Select one named workload",
+            [&selection](const String& value) -> VoidFunction {
+                const std::string name(value);
+                return [&selection, name] { selection.shape = name; };
+            }));
         Bench::CommandLine cli;
         ThreadManager::instance();
         cli.add(threading_command_line_contribution());
+        cli.add(CommandLineContribution("ann-engine-benchmark", parsers));
         if (!cli.acquire(argc, argv))
             return 0;
         if (ThreadManager::instance().concurrency() != 0u)
             throw std::invalid_argument("Sequential baseline: use --concurrency 0");
         const Bench::Runner runner(0u, 1u);
-        std::cout << "shape,parameters,batch,operation,median_ns\n";
+        std::cout << "shape,parameters,batch,seed,operation,median_ns\n";
         const Shape shapes[] = {
             {"pendulum", 2u, 32u, 2u, 1u},
             {"cartpole", 4u, 64u, 2u, 1u},
@@ -148,10 +189,21 @@ int main(int argc, const char* argv[]) {
             {"multidimensional", 32u, 256u, 3u, 8u},
             {"stress", 64u, 512u, 3u, 16u}
         };
-        for (const auto& shape: shapes)
-            for (std::size_t batch: {1u, 16u, 64u, 256u})
-                if (std::string(shape.name) != "stress" || batch <= 64u)
-                    run(shape, batch, runner);
+        bool matched = false;
+        for (const auto& shape: shapes) {
+            if (!selection.shape.empty() && selection.shape != shape.name)
+                continue;
+            matched = true;
+            if (selection.batch != 0u) {
+                run(shape, selection.batch, runner, selection, cli.warmups());
+            } else {
+                for (std::size_t batch: {1u, 16u, 64u, 256u})
+                    if (std::string(shape.name) != "stress" || batch <= 64u)
+                        run(shape, batch, runner, selection, cli.warmups());
+            }
+        }
+        if (!matched)
+            throw std::invalid_argument("unknown workload shape");
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "benchmark_engine: " << error.what() << '\n';

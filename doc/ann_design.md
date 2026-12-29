@@ -1294,3 +1294,13 @@ API including both parameter and input gradients, not an isolated kernel.
 The preceding benchmark compiled on completed Linux/macOS jobs; Format failed
 and three Windows jobs were pending at inspection. New qualification pending.
 Configurable sweeps, independent validation and convergence remain open.
+
+### E0 configurable fixed-work campaigns
+
+Added shape selection, explicit batch size (up to 4096), sample count and
+seed controls to benchmark_engine; use Benchmarking's common warmup option.
+CSV includes the seed. Default shape/batch sweep remains bounded, while
+explicit selection permits larger stress cases. The previous tip had 18
+successful check runs at inspection; Format was not present in that response.
+No runtime changes or measured performance claims. Independent validation,
+convergence and memory measurement remain pending.
