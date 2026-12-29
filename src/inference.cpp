@@ -29,6 +29,7 @@
 #include "ann/inference.hpp"
 #include "training_forward.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <span>
@@ -187,15 +188,48 @@ void forward_layer(const std::vector<double>& parameters,
     }
 }
 
-std::vector<double> forward(const NeuralParameterSnapshot& snapshot,
-                            const std::vector<double>& input) {
-    std::vector<double> current = input;
-    for (const auto& layer: snapshot.network().layers()) {
-        std::vector<double> next(layer.outputs);
-        forward_layer(snapshot.values(), layer, current, next);
-        current = std::move(next);
+/** @brief Two disjoint, operation-local buffers for hidden-layer values.
+ *
+ *  Forward activations and reverse adjoints use the same alternating
+ *  layout in separate operations. Each parity needs only its largest
+ *  hidden width. The caller-owned input/cotangent and result vector
+ *  serve as endpoints, so a single dense layer needs no scratch.
+ *  Views remain valid for the lifetime of the workspace.
+ */
+class LayerScratch {
+  public:
+    explicit LayerScratch(const NeuralNetwork& network) {
+        const auto& layers = network.layers();
+        std::size_t widths[2]{0u, 0u};
+        for (std::size_t index = 0; index + 1u < layers.size(); ++index)
+            widths[index % 2u] = std::max(widths[index % 2u], layers[index].outputs);
+        for (std::size_t slot = 0; slot < 2u; ++slot)
+            buffers_[slot].resize(widths[slot]);
     }
-    return current;
+
+    std::span<double> hidden(std::size_t index, std::size_t width) {
+        return std::span<double>(buffers_[index % 2u]).first(width);
+    }
+
+  private:
+    std::vector<double> buffers_[2];
+};
+
+std::vector<double> forward(const NeuralParameterSnapshot& snapshot,
+                            const std::vector<double>& input,
+                            LayerScratch& scratch) {
+    std::span<const double> current(input);
+    const auto& layers = snapshot.network().layers();
+    std::vector<double> result(snapshot.network().output_dimension());
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+        const auto& layer = layers[index];
+        auto next = index + 1u == layers.size()
+                        ? std::span<double>(result)
+                        : scratch.hidden(index, layer.outputs);
+        forward_layer(snapshot.values(), layer, current, next);
+        current = next;
+    }
+    return result;
 }
 
 /** @brief Fill an existing trace row without per-layer heap allocations.
@@ -229,17 +263,23 @@ NeuralGradientResult reverse_trace(
     const std::vector<double>& input,
     const ForwardTraceBatch& layout,
     std::span<const double> row,
-    const std::vector<double>& cotangent) {
+    const std::vector<double>& cotangent,
+    LayerScratch& scratch) {
     const auto& layers = snapshot.network().layers();
     const auto& parameters = snapshot.values();
 
     NeuralGradientResult result{
         std::vector<double>(snapshot.network().input_dimension(), 0.0),
         std::vector<double>(snapshot.network().parameter_count(), 0.0)};
-    std::vector<double> upstream = cotangent;
+    std::span<const double> upstream(cotangent);
     for (std::size_t index = layers.size(); index-- > 0;) {
         const auto& layer = layers[index];
-        std::vector<double> previous(layer.inputs, 0.0);
+        auto previous = index == 0u
+                            ? std::span<double>(result.input_gradient)
+                            : scratch.hidden(index - 1u, layer.inputs);
+        // Accumulation must start at positive zero for each layer and
+        // sample; no value from an earlier use of this slot may survive.
+        std::fill(previous.begin(), previous.end(), 0.0);
         const auto activated = layout.activation(row, index, layer.outputs);
         const auto preactivated = layout.preactivation(row, index, layer.outputs);
         const auto layer_input = index == 0
@@ -258,9 +298,8 @@ NeuralGradientResult reverse_trace(
                     parameters[weight_offset + i], delta, previous[i]);
             }
         }
-        upstream = std::move(previous);
+        upstream = previous;
     }
-    result.input_gradient = std::move(upstream);
     return result;
 }
 
@@ -271,7 +310,8 @@ NeuralGradientResult differentiate_validated(
     ForwardTraceBatch trace(snapshot.network(), 1u);
     auto row = trace.sample(0);
     (void)forward_traced(snapshot, input, trace, row);
-    return reverse_trace(snapshot, input, trace, row, cotangent);
+    LayerScratch scratch(snapshot.network());
+    return reverse_trace(snapshot, input, trace, row, cotangent, scratch);
 }
 
 } // namespace
@@ -279,7 +319,8 @@ NeuralGradientResult differentiate_validated(
 std::vector<double> infer(const NeuralParameterSnapshot& snapshot,
                           const std::vector<double>& input) {
     validate_input(snapshot.network(), input);
-    return forward(snapshot, input);
+    LayerScratch scratch(snapshot.network());
+    return forward(snapshot, input, scratch);
 }
 
 std::vector<std::vector<double>> infer_batch(
@@ -289,8 +330,11 @@ std::vector<std::vector<double>> infer_batch(
         validate_input(snapshot.network(), input);
     std::vector<std::vector<double>> result;
     result.reserve(inputs.size());
+    if (inputs.empty())
+        return result;
+    LayerScratch scratch(snapshot.network());
     for (const auto& input: inputs)
-        result.push_back(forward(snapshot, input));
+        result.push_back(forward(snapshot, input, scratch));
     return result;
 }
 
@@ -347,15 +391,18 @@ NeuralBatchGradientResult differentiate_batch_impl(
     // For ordinary VJP, retain only one trace row and overwrite it after
     // each reverse sweep. Training already owns the full batch of traces.
     std::optional<ForwardTraceBatch> scratch;
-    if (!traces && !inputs.empty())
+    if (inputs.empty())
+        return result;
+    if (!traces)
         scratch.emplace(snapshot.network(), 1u);
+    LayerScratch reverse_scratch(snapshot.network());
     for (std::size_t n = 0; n < inputs.size(); ++n) {
         if (scratch)
             (void)forward_traced(snapshot, inputs[n], *scratch, scratch->sample(0));
         const auto& layout = traces ? *traces : *scratch;
         auto gradient = reverse_trace(snapshot, inputs[n], layout,
                                       layout.sample(traces ? n : 0u),
-                                      output_cotangents[n]);
+                                      output_cotangents[n], reverse_scratch);
         result.input_gradients.push_back(std::move(gradient.input_gradient));
         for (std::size_t p = 0; p < result.parameter_gradient.size(); ++p)
             result.parameter_gradient[p] = finite_fma(

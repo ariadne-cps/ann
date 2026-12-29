@@ -119,7 +119,7 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                                                        {-0.75, 0.0, 0.5},
                                                        {1.0, 0.125, -1.0}};
         const std::vector<std::vector<double>> cotangents{{1.0, -0.25},
-                                                           {-2.0, 0.5},
+                                                           {0.0, 0.0},
                                                            {0.0, 1.0}};
         for (const auto reduction: {NeuralGradientReduction::Sum, NeuralGradientReduction::Mean}) {
             const double divisor = reduction == NeuralGradientReduction::Mean

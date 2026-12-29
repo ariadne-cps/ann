@@ -125,6 +125,34 @@ class TestBackend : public Ariadne::Testing::ContextFixture {
         }));
     }
 
+    void test_hidden_workspace_reuse() {
+        // With unit weights, zero biases and Identity activations, the
+        // result is the input sum times the product of hidden widths.
+        // Unequal widths exercise both alternating buffers and their reuse.
+        const NeuralNetwork network(3, {{5, NeuralActivation::Identity},
+                                        {2, NeuralActivation::Identity},
+                                        {4, NeuralActivation::Identity},
+                                        {1, NeuralActivation::Identity},
+                                        {2, NeuralActivation::Identity}});
+        std::vector<double> parameters(network.parameter_count(), 1.0);
+        for (const auto& layer: network.layers())
+            for (std::size_t o = 0; o < layer.outputs; ++o)
+                parameters[layer.biases_offset + o] = 0.0;
+        const NeuralExecutionSession session(NeuralParameterSnapshot(network, parameters));
+        const std::vector<std::vector<double>> inputs{{1.0, 2.0, 3.0},
+                                                       {0.0, 0.0, 0.0},
+                                                       {-1.0, 0.5, 0.25}};
+        const std::vector<std::vector<double>> expected{{240.0, 240.0},
+                                                         {0.0, 0.0},
+                                                         {-10.0, -10.0}};
+        const auto batch = session.infer_batch(inputs);
+        ARIADNE_TESTING_PROVE(batch == expected);
+        for (std::size_t n = 0; n < inputs.size(); ++n)
+            ARIADNE_TESTING_PROVE(session.infer(inputs[n]) == expected[n]);
+        ARIADNE_TESTING_PROVE(session.infer_batch(inputs) == expected);
+        ARIADNE_TESTING_PROVE(session.infer_batch({}).empty());
+    }
+
     void test_stable_activations_and_overflow() {
         for (auto activation: {NeuralActivation::Tanh, NeuralActivation::Sigmoid,
                                NeuralActivation::Softplus}) {
@@ -161,6 +189,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestBackend, test_capabilities_are_truthful);
     ARIADNE_TESTING_ADD_TEST(TestBackend, test_import_and_fail_fast);
     ARIADNE_TESTING_ADD_TEST(TestBackend, test_cpu_forward);
+    ARIADNE_TESTING_ADD_TEST(TestBackend, test_hidden_workspace_reuse);
     ARIADNE_TESTING_ADD_TEST(TestBackend, test_stable_activations_and_overflow);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }

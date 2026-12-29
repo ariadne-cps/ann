@@ -1232,7 +1232,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 |---|---|---|
 | E0 | Benchmark suite, baseline and profiling | Initial local evidence gate completed; expanded scalability qualification remains in E8–E12 |
 | E1 | Reuse forward trace during training | Implemented; 18 available CI checks passed and paired local benchmark reviewed; small-batch anomaly tracked in E2/E12 qualification |
-| E2 | Reusable workspaces and contiguous layouts | In progress: E2a contiguous trace and VJP row reuse implemented; E2b scratch reuse and qualification pending |
+| E2 | Reusable workspaces and contiguous layouts | E2a CI green; E2b hidden scratch reuse implemented; E2c local comparison/profiling pending |
 | E3 | Selective backpropagation and direct gradient accumulation | Planned |
 | E4 | Shared native matrix/vector primitives | Planned |
 | E5 | Portable and SIMD microkernels | Planned |
@@ -1869,3 +1869,52 @@ claimed. Parent 9f69e9cd324b5aa252cdd3a843cf37df901db00f had all
 18 available CI checks successful; Format not reported. New
 implementation CI pending; no local performance measurements
 or CI profiling in this increment.
+
+### E2b reuse hidden-layer forward and reverse buffers (2026-12-29)
+
+Use two operation-local buffers, sized once to the maximum hidden
+width of each layer-index parity. Adjacent layers always occupy
+different buffers. Forward-only inference borrows the original input,
+writes hidden values into alternating spans and writes the final
+layer directly into the owning result row. The same scratch layout
+serves reverse adjoints: borrow the output cotangent, accumulate
+intermediate adjoints in alternating spans, and write the final
+input gradient directly into its result vector. Explicitly zero the
+active destination slice before each reverse accumulation, even
+when a buffer was previously used for another sample or layer.
+Reuse these buffers across the entire inference/VJP/training batch,
+with no persistent mutable cache or lifetime changes to returned
+vectors. Single-layer networks allocate no hidden scratch buffers.
+Empty batches preserve prior validation and zero-gradient semantics.
+
+This is a storage optimization of the existing attributed forward
+and reverse algorithms, not a new numerical method. The parameter
+gradient is still materialized per sample and reduced in the
+original order; no selective gradient work or direct accumulation
+is introduced before E3. Preserve each arithmetic operation, finite
+checks, pre-update loss, masks and transactional updates. Input
+Jacobian continues to use its original per-output algorithm (E9).
+All storage is local to the operation; no new shared state or
+public API. Scratch is reused within a call, not between training
+steps. A later cross-call workspace decision must be justified
+separately by evidence and ownership/concurrency requirements.
+
+Add an exact independent inference oracle with five unequal-width
+identity layers, unit weights and zero biases, mixed-sign and zero
+samples, plus repeated and empty batches. Strengthen the existing
+mixed-activation batch VJP regression with a zero cotangent between
+nonzero rows to detect stale reverse scratch. Retain the E1
+training/rollback and independent finite-difference tests.
+
+E2a parent dcf3c367466ddfe31e94368d8fffdd7c5bb74f10: all 18 returned
+CI checks successful; no Format check returned. E2b new CI and local
+measurements pending. E2c must compare E1 against E2b and retain the
+pre-E1 OLD cumulative reference, using matching Release builds and
+alternating order. For pendulum B1 and the noisy controls isolate
+train_step, infer_batch and batch_vjp with increased warmups and
+51 samples, repeating across independent process launches; compare
+cartpole B64 inference as well. Collect matched macOS allocation
+profiles of E1 and E2b using separate symbolized builds, not for
+timings. Keep remaining per-sample parameter gradient traffic as the
+E3 target. No performance tests run in CI and no measured speedup
+or memory reduction claimed yet.
