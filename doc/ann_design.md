@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | E5a–d candidates implemented; E5d CI 18/18 green; E5e1 matched local collection ready; E5e2 evidence/selection and E5e3 integration/qualification pending |
+| E5 | Portable and SIMD microkernels | E5a–d CI green; E5e1/e2 ARM and x86 local evidence reviewed; provisional selection recorded; E5e3 integration and qualification pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -2770,3 +2770,118 @@ Parent 9140fb3751e41a2f6abf5443f6d3b02c1314ee0c has all 18 returned
 CI checks successful at review, Format not returned. New commit
 adds collector/docs only. Collector has not been executed on the
 target machines. Performance measurements belong to the maintainer.
+
+### E5e2 matched ARM64 and x86-64 candidate evidence (2026-12-29)
+
+Maintainer archives and independently recomputed SHA-256:
+ann-e5-arm64.tar.gz
+68b99527839559f9ad0aec9845fea62ec2a4f58fc9966487085467f9c054bc94;
+ann-e5-x86.tar.gz
+ada0f056ec5ddc9bec784dae7607283dce95df35dc46b439a627792d44390690.
+Both manifests identify checkout 681c0ef5fd499a5466b773e538ea73444ef27028
+and collector 4bce0a564fb57ab78547e1e9042523df5de8f8b7f911496e1ff95ccbe8814b17
+(SHA-256). Direct dependency SHA/path pairs match. ARM: Apple M2 Ultra,
+24 cores, 64 GiB, Darwin 25.6.0, AppleClang 21 clang-2100.5.3.3,
+CMake 4.4.2, Ninja; executable SHA-256
+ba95391eb6fd2856103c5d1819dcd214089a976af2cda8e6014b6ba1010cd913.
+x86: Intel Xeon W-2155, 10 cores/20 threads, Linux 7.0.0-43-generic,
+Ubuntu GCC 13.3.0, CMake 3.28.3, Unix Makefiles, AVX and FMA in
+reported CPU flags; executable SHA-256
+fb0337ac2e4d70cc489dfc5293723b2c48ab3f6794f684d85ff096a50d4eae24.
+Executable identities are manifest claims, not hashes recomputed from
+binaries (not supplied). Both campaigns complete, each 258 successful
+processes (252 measurements and six preflight); independently checked
+CSV case sets, settings, finite timing statistics, one worker, row
+counts and stderr candidate markers. 1800 measured rows and 12
+preflight rows per host. Exclude preflight; pair within host, mode,
+width, operation and round. Use medians of scalar/candidate ratios,
+not ratios of separately aggregated medians.
+
+| Host and workload | Portable speedup | ISA speedup | ISA widths with median >1 (all six pairs >1) |
+|---|---:|---:|---:|
+| ARM grouped forward sweep | 1.312 | 1.654 | 19/19 (19/19) |
+| ARM reverse write sweep | 1.319 | 2.003 | 18/19 (18/19) |
+| ARM reverse accumulate sweep | 1.081 | 2.013 | 18/19 (18/19) |
+| x86 grouped forward sweep | 1.252 | 5.429 | 19/19 (19/19) |
+| x86 reverse write sweep | 1.475 | 5.563 | 18/19 (18/19) |
+| x86 reverse accumulate sweep | 0.854 | 4.064 | 18/19 (17/19) |
+
+Isolated widths pooled native ISA speedups: ARM forward 1.501,
+write 1.763, accumulate 1.812; x86 4.991, 3.809, 3.341.
+All six isolated forward widths improve in all pairs on both hosts;
+all five isolated reverse widths other than 1 improve in every pair.
+Single-row affine control pooled medians approximately 1. No engine
+speedup inferred directly from these hot-row microbenchmarks.
+
+Per-width sweep median paired ratios, P=portable, N=native ISA,
+relative to scalar on the same host:
+
+| Width | ARM forward P/N | ARM write P/N | ARM accum P/N | x86 forward P/N | x86 write P/N | x86 accum P/N |
+|---:|---|---|---|---|---|---|
+| 1 | 1.00/1.26 | 1.00/1.00 | 1.00/1.00 | 1.65/1.90 | 0.83/0.81 | 0.99/0.85 |
+| 2 | 1.02/1.32 | 1.02/1.09 | 1.00/1.12 | 1.57/2.60 | 0.94/1.03 | 0.91/1.02 |
+| 3 | 1.02/1.68 | 1.01/1.12 | 0.99/1.20 | 1.48/2.93 | 1.08/1.22 | 0.91/1.17 |
+| 4 | 0.86/1.64 | 1.16/1.09 | 0.99/1.19 | 1.39/3.16 | 1.10/1.92 | 0.86/2.07 |
+| 7 | 0.74/1.49 | 1.17/1.49 | 1.00/1.53 | 1.31/3.77 | 1.22/2.07 | 0.82/1.93 |
+| 8 | 0.76/1.47 | 1.28/1.63 | 1.03/1.73 | 1.33/3.94 | 1.29/2.87 | 0.87/2.74 |
+| 12 | 0.89/1.46 | 1.30/1.70 | 1.03/1.86 | 1.16/4.13 | 1.44/3.80 | 0.96/3.57 |
+| 16 | 0.97/1.43 | 1.32/1.93 | 1.06/1.93 | 1.22/4.59 | 1.40/4.29 | 0.94/3.86 |
+| 31 | 1.30/1.53 | 1.31/1.92 | 1.12/1.98 | 1.31/5.76 | 1.48/5.07 | 0.85/3.97 |
+| 32 | 1.27/1.53 | 1.33/2.03 | 1.08/2.01 | 1.31/5.41 | 1.50/5.55 | 0.85/4.64 |
+| 63 | 1.88/1.66 | 1.34/2.04 | 1.09/2.01 | 1.27/6.79 | 1.45/5.85 | 0.85/5.16 |
+| 64 | 1.76/1.74 | 1.48/2.28 | 1.16/2.20 | 1.27/7.17 | 1.45/6.54 | 0.85/5.35 |
+| 127 | 2.29/1.79 | 1.42/2.21 | 1.13/2.14 | 1.25/7.16 | 1.48/6.74 | 0.86/5.96 |
+| 128 | 2.18/1.76 | 1.42/2.25 | 1.13/2.16 | 1.25/7.17 | 1.49/7.10 | 0.85/5.66 |
+| 255 | 2.79/1.85 | 1.35/2.04 | 1.09/2.04 | 1.24/7.38 | 1.59/7.69 | 0.85/6.44 |
+| 256 | 2.65/1.86 | 1.36/2.05 | 1.09/2.08 | 1.24/7.01 | 1.50/6.78 | 0.85/5.02 |
+| 511 | 3.05/1.89 | 1.36/2.11 | 1.10/2.09 | 1.24/7.11 | 1.63/7.96 | 0.86/6.50 |
+| 512 | 2.84/1.89 | 1.37/2.13 | 1.10/2.10 | 1.24/7.12 | 1.57/5.93 | 0.83/4.04 |
+| 1024 | 2.96/1.90 | 1.35/2.16 | 1.10/2.09 | 1.23/6.75 | 1.57/6.17 | 0.83/4.11 |
+
+Median within-process relative MAD / median between-launch max/min-1:
+ARM sweep 0.170%/3.049%, isolated 0.060%/2.847%; x86 sweep
+0.031%/1.623%, isolated 0.044%/1.676%. Much lower typical
+between-launch spread than E4, not a proof of absence of noise.
+Retain all launches including the unusually slow x86 width-512
+reverse trial; no causal explanation or outlier deletion.
+
+Independently checked disassembly SHA-256 values:
+ARM 11559cf26bd1ff6c6d7eb201f8c96a9ff59e4652792f3809b960d30cccd2c166;
+x86 ffdb547d4e5ba53409fe137b3b0078e2a5a8560d139e6d413fc3b689abbfe836.
+Representative hot-loop inspection, not exhaustive whole-binary audit:
+ARM forward at 0x100006c60–0x100006c84 uses lane assembly,
+fmla.2d, facge.2d/uminv.4s and failure branch. Reverse at
+0x1000042b0–0x1000042dc uses separate fmul.2d/check and adjoint
+fmla.2d/check. x86 forward at 0x13db0–0x13df5 uses lane assembly,
+vbroadcastsd, vfmadd231pd, ordered compare/movemask and branch.
+x86 accumulated reverse at 0x179a0–0x17a11 has separate vmulpd
+and checked mask/branch, then two vfmadd213pd each followed by
+finite mask/branch. Baseline caller 0xc057–0xc06c checks feature
+bits before target-specific forward call. Important confounder:
+x86 reference contains fma@plt calls (e.g. 0x955d), while AVX/FMA
+target code can use hardware FMA even for scalar tails. Do not
+attribute the 5–7x ratios solely to SIMD width. A separately
+guarded scalar hardware-FMA control is needed to distinguish this
+effect from vectorization, with no global -mfma requirement.
+
+Provisional E5e3 selection, not universal hardware thresholds:
+ACLE ARM reverse NEON for width >=2, scalar width 1; grouped
+forward NEON for >=2 outputs, portable four-output groups at
+input width >=127 with NEON/scalar remainder (64 crossover too
+close to fit a threshold from one machine). x86 GCC/Clang reverse
+AVX+FMA for width >=4; grouped forward AVX+FMA for >=4 outputs.
+Investigate guarded scalar hardware FMA for short/tail/single
+outputs before extending selection. Portable reverse accumulation
+loses on every x86 sweep width; keep it nondefault. Scalar fallback
+for unavailable ISA and MSVC. Actual output counts and activation/
+trace/scratch costs require end-to-end testing on both machines.
+Select at an operation/layer boundary where feasible, not each
+feature. Keep strict rounding, finite checks, deterministic
+accumulation and rollback. Preserve explicit scalar control and
+inspect actual engine assembly. E6 gated by E5e3; MSVC ISA parity
+open. No full candidate sweep repeat needed before integration.
+
+All 18 returned CI checks at 681c0ef passed; Format not returned.
+This evidence-only commit recovers the interrupted prior publication.
+No engine change or CI performance measurement; E5 is not qualified
+until matched end-to-end evidence is reviewed.
