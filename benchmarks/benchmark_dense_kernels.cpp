@@ -151,6 +151,8 @@ void run(std::size_t width, const Bench::Runner& runner, const Options& options)
         case ReverseImplementation::Portable:
             report_reverse.template operator()<ReverseImplementation::Portable>();
             break;
+        default:
+            throw std::invalid_argument("Unknown reverse implementation");
     }
 }
 } // namespace
