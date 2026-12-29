@@ -1336,3 +1336,15 @@ verification. No reverse production dependency. Prioritize continuous control;
 investigate behavioral cloning, DAgger, PPO, TD3 and SAC with verified primary
 citations in Doxygen before implementation. Add paradigm-specific benchmarks
 when those capabilities exist; do not interrupt E0 or claim RL support now.
+
+### E0 time-to-target and dataset scaling
+
+Added --dataset-size (up to one million states) and optional --target-loss
+with --epochs as the budget. Check held-out loss after each completed epoch
+in target mode; include those evaluations in timing, report completed epochs,
+steps, initial/final loss and reached/censored status. An already satisfied
+initial target requires zero updates. Fixed-epoch mode retains final-only
+validation. This benchmark-specific stopping loop is not the E10 production
+stopping API. Prior tip: 18 successful available checks; Format not returned.
+Memory profiling, repeatability of convergence outcomes across trials, and
+local baseline measurements remain pending. No runtime changes.

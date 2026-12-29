@@ -54,6 +54,8 @@ struct Options {
     unsigned batch = 0u;
     unsigned samples = 5u;
     unsigned epochs = 0u;
+    unsigned dataset_size = 1024u;
+    double target_loss = 0.0;
     std::uint64_t seed = 42u;
     std::string shape;
 };
@@ -154,12 +156,15 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
             }
             return std::make_pair(std::move(x), std::move(y));
         };
-        const auto training = dataset(1024u, selection.seed);
+        const auto training = dataset(selection.dataset_size, selection.seed);
         const auto validation = dataset(256u, selection.seed ^ UINT64_C(0x9e3779b97f4a7c15));
         double initial_loss = 0.0, final_loss = 0.0;
         std::size_t steps = 0u;
-        report("train_epochs", [&] {
+        unsigned completed_epochs = 0u;
+        report(selection.target_loss > 0.0 ? "time_to_target" : "train_epochs", [&] {
             for (unsigned epoch = 0; epoch < selection.epochs; ++epoch) {
+                if (selection.target_loss > 0.0 && final_loss <= selection.target_loss)
+                    break;
                 for (std::size_t begin = 0; begin < training.first.size(); begin += batch) {
                     const auto end = std::min(begin + batch, training.first.size());
                     using Difference = std::vector<std::vector<double>>::difference_type;
@@ -169,21 +174,29 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                     const std::vector<std::vector<double>> y(training.second.begin() + first, training.second.begin() + last);
                     (void)trainer.train_batch(x, y);
                 }
+                ++completed_epochs;
+                if (selection.target_loss > 0.0)
+                    final_loss = trainer.loss_batch(validation.first, validation.second);
             }
-            final_loss = trainer.loss_batch(validation.first, validation.second);
+            if (selection.target_loss == 0.0)
+                final_loss = trainer.loss_batch(validation.first, validation.second);
             Bench::keep_alive(final_loss);
         }, [&] {
             trainer = NeuralTrainingSession(initial, options);
             initial_loss = trainer.loss_batch(validation.first, validation.second);
+            final_loss = initial_loss;
+            completed_epochs = 0u;
         }, [&] {
             steps = trainer.steps();
-            if (steps != static_cast<std::size_t>(selection.epochs) * ((1024u + batch - 1u) / batch) ||
+            if (steps != static_cast<std::size_t>(completed_epochs) * ((selection.dataset_size + batch - 1u) / batch) ||
                 !std::isfinite(initial_loss) || !std::isfinite(final_loss))
                 throw std::runtime_error("invalid epoch trial");
         });
         std::cerr << "validation," << shape.name << ',' << batch << ',' << selection.seed
-                  << ',' << selection.epochs << ',' << steps << ',' << initial_loss
-                  << ',' << final_loss << '\n';
+                  << ',' << completed_epochs << ',' << steps << ',' << initial_loss
+                  << ',' << final_loss << ',' << selection.dataset_size << ','
+                  << selection.target_loss << ','
+                  << (selection.target_loss == 0.0 ? "fixed" : (final_loss <= selection.target_loss ? "reached" : "censored")) << '\n';
     }
 }
 } // namespace
@@ -228,6 +241,24 @@ int main(int argc, const char* argv[]) {
                     throw std::invalid_argument("epoch count out of range");
                 return [&selection, n] { selection.epochs = n; };
             }));
+        parsers.append(make_valued_argument_parser(
+            "", "dataset-size", "Training states (1..1000000)",
+            [&selection](const String& value) -> VoidFunction {
+                const auto n = Bench::parse_unsigned<unsigned>(value);
+                if (n == 0u || n > 1000000u)
+                    throw std::invalid_argument("dataset size out of range");
+                return [&selection, n] { selection.dataset_size = n; };
+            }));
+        parsers.append(make_valued_argument_parser(
+            "", "target-loss", "Optional positive held-out loss target",
+            [&selection](const String& value) -> VoidFunction {
+                const std::string raw(value);
+                std::size_t used = 0u;
+                const double n = std::stod(raw, &used);
+                if (used != raw.size() || !std::isfinite(n) || n <= 0.0)
+                    throw std::invalid_argument("invalid target loss");
+                return [&selection, n] { selection.target_loss = n; };
+            }));
         Bench::CommandLine cli;
         ThreadManager::instance();
         cli.add(threading_command_line_contribution());
@@ -236,6 +267,8 @@ int main(int argc, const char* argv[]) {
             return 0;
         if (ThreadManager::instance().concurrency() != 0u)
             throw std::invalid_argument("Sequential baseline: use --concurrency 0");
+        if (selection.target_loss > 0.0 && selection.epochs == 0u)
+            throw std::invalid_argument("target loss requires an epoch budget");
         const Bench::Runner runner(0u, 1u);
         std::cout << "shape,parameters,batch,seed,operation,median_ns\n";
         const Shape shapes[] = {
