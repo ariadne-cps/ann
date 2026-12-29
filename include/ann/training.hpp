@@ -80,8 +80,12 @@ struct NeuralTrainingCheckpoint {
  *
  *  Every training step processes a nonempty rectangular batch sequentially,
  *  computes a sample-mean loss, backpropagates all samples, then performs
- *  one optimizer update. If validation or arithmetic fails, parameters,
- *  moments and step count remain unchanged.
+ *  one optimizer update. All parameter derivatives (including those
+ *  of frozen layers), their batch sums, and input adjoints are checked
+ *  for finiteness. Freezing a layer suppresses updates, not these
+ *  arithmetic checks. Input adjoints are not returned by training.
+ *  If validation or arithmetic fails, parameters, moments and step
+ *  count remain unchanged.
  *
  *  BinaryCrossEntropyWithLogits requires a final Identity activation.
  *  Labels for this loss must be finite within [0,1].

@@ -257,7 +257,7 @@ double NeuralTrainingSession::train_batch(
     NeuralExecutionSession execution(snapshot_);
     validate_training_batch(execution.snapshot().network(), loss_, inputs, targets);
     double mean_loss = 0.0;
-    auto gradients = NeuralCpu::differentiate_batch_with_predictions(
+    auto parameter_gradient = NeuralCpu::parameter_gradient_with_predictions(
         execution.snapshot(), inputs, [&](const auto& predictions) {
             auto evaluated = evaluate_predictions(loss_, predictions, targets, true);
             mean_loss = evaluated.mean_loss;
@@ -273,7 +273,7 @@ double NeuralTrainingSession::train_batch(
             if (!trainable_parameters_[i])
                 continue;
             const double regularized = finite(
-                gradients.parameter_gradient[i] +
+                parameter_gradient[i] +
                 finite(options_.weight_decay * updated[i]));
             first[i] = finite(
                 options_.momentum * first[i] + regularized);
@@ -290,7 +290,7 @@ double NeuralTrainingSession::train_batch(
         for (std::size_t i = 0; i < updated.size(); ++i) {
             if (!trainable_parameters_[i])
                 continue;
-            const double g = gradients.parameter_gradient[i];
+            const double g = parameter_gradient[i];
             first[i] = finite(options_.beta1 * first[i] +
                               (1.0 - options_.beta1) * g);
             second[i] = finite(options_.beta2 * second[i] +

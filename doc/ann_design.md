@@ -1233,7 +1233,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E0 | Benchmark suite, baseline and profiling | Initial local evidence gate completed; expanded scalability qualification remains in E8–E12 |
 | E1 | Reuse forward trace during training | Implemented; 18 available CI checks passed and paired local benchmark reviewed; small-batch anomaly tracked in E2/E12 qualification |
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
-| E3 | Selective backpropagation and direct gradient accumulation | In progress: E3a direct batch accumulation implemented; CI, selective derivative contract and local qualification pending |
+| E3 | Selective backpropagation and direct gradient accumulation | E3a CI green; E3b selective output storage implemented with strict arithmetic contract; E3c matched local qualification pending |
 | E4 | Shared native matrix/vector primitives | Planned |
 | E5 | Portable and SIMD microkernels | Planned |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
@@ -2086,3 +2086,61 @@ qualification remains planned after the selective-output increment;
 compare E2 and cumulative OLD, retaining the isolated Pendulum and
 Cartpole cases and matched allocation evidence. No performance tests
 in CI, no external CPU runtime.
+
+### E3b selective derivative output without weakening arithmetic (2026-12-29)
+
+Select input-adjoint ownership at compile time in the shared batch reverse
+implementation. The private training entry point returns only the mean
+canonical parameter-gradient vector, not a public batch VJP result.
+The reverse sweep accepts caller-owned spans for both gradient destinations.
+Training reuses one operation-local input-adjoint row for every sample
+and clears its active destination before accumulation. Public single
+and batch VJP still return all requested input gradients, including the
+original mean scaling, with independent owning rows. Training skips
+mean scaling of the discarded finite input adjoints (division by a
+positive batch size cannot overflow). No separate reverse algorithm,
+persistent mutable cache, new public function or backend.
+
+The existing strict checked-arithmetic contract is deliberately retained:
+all input adjoints, all parameter derivatives including frozen layers,
+and all parameter batch sums must be finite. Freezing suppresses optimizer
+updates, not these checks. A parameter derivative or reduction overflow
+in a frozen layer, or an overflowing input adjoint, still fails the
+whole step even when that derivative is not returned or used to update
+parameters. Document this in the public training class Doxygen.
+Skipping such arithmetic, including early termination at the first
+trainable layer or omitting the frozen-layer reduction, would change
+which finite-forward/finite-loss workloads succeed. Do not silently
+make that change as a performance optimization. A truly selective
+arithmetic mode would need an explicitly agreed observable contract;
+retain it as a possible future opt-in design, not a second implicit
+training path. E9 continues to own the input Jacobian algorithm.
+The E3a product rounding, reduction order, finite checks, loss and
+transactional optimizer behavior remain unchanged.
+
+For B samples and input width I, training input-adjoint result
+storage decreases from B owning vectors of I doubles plus B vector
+descriptors to one I-double scratch vector; arithmetic through the
+first layer is retained. The public VJP still has B returned rows.
+At Quadrotor B64 and three measured trials the direct code-level
+target is 3*(64-1)=189 fewer input-adjoint row allocations plus
+three fewer outer result-vector allocations, in addition to the E3a
+parameter-gradient savings. These are structural counts, not measured
+allocator events or a predicted speedup. Avoid claiming elimination
+of frozen-layer arithmetic or any change to trainability semantics.
+
+Add regression cases with a frozen first or last layer: finite loss,
+finite trainable-layer derivatives, overflowing frozen weight product
+or sum of individually finite frozen derivatives, rollback after an
+already completed step, and recovery. Retain the E1 input-adjoint
+overflow regression, E3a accumulation/rounding checks, and existing
+mixed-activation, Sum/Mean, freeze and checkpoint tests.
+
+Parent 8c89778e631df8e62f49e33275ffa34b8058640a had all 18 available
+CI checks successful (including sanitizers); Format not reported.
+New E3b CI and E3c local qualification pending. Compare E2 with this
+revision and retain cumulative OLD; perform the established fixed-work
+and epoch runs, isolated short Pendulum and Cartpole cases, and matched
+allocation profiles. No benchmarks in CI. No measured improvement
+claimed. Further selective arithmetic requires explicit approval of
+the changed failure semantics, so does not block strict-mode E3c.

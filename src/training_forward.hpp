@@ -31,7 +31,6 @@
 #include <functional>
 #include <vector>
 
-#include "ann/derivatives.hpp"
 #include "ann/network.hpp"
 
 namespace Ariadne::NeuralCpu {
@@ -39,13 +38,16 @@ namespace Ariadne::NeuralCpu {
 using BatchCotangentFunction = std::function<std::vector<std::vector<double>>(
     const std::vector<std::vector<double>>&)>;
 
-/** @brief Evaluate each input once and mean-reduce its reverse-mode gradients.
+/** @brief Evaluate each input once and return the mean parameter gradient.
  *  The callback receives predictions in input order and returns unscaled
  *  output cotangents. Traces are private to the operation, refer only to
  *  the supplied immutable snapshot, and never escape to the caller.
+ *  All parameter derivatives and input adjoints are computed and checked,
+ *  but no per-sample input gradients are retained or returned. The mean
+ *  uses the original checked sum followed by division by the batch size.
  *  Callback exceptions and invalid inputs/cotangents abort the operation.
  */
-NeuralBatchGradientResult differentiate_batch_with_predictions(
+std::vector<double> parameter_gradient_with_predictions(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
     const BatchCotangentFunction& cotangents);

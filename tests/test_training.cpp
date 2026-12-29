@@ -559,6 +559,41 @@ class TestTraining : public Testing::ContextFixture {
         ARIADNE_TESTING_EXPECT_EQUAL(trainer.steps(), before.steps + 1u);
     }
 
+    void test_frozen_derivative_checks_are_preserved() {
+        // A frozen layer can have an overflowing derivative even though
+        // predictions, loss and all trainable-layer derivatives are finite.
+        const NeuralNetwork network(1, {{1, NeuralActivation::Identity},
+                                        {1, NeuralActivation::Identity}});
+        for (bool frozen_first: {true, false}) {
+            const std::vector<double> parameters = frozen_first
+                ? std::vector<double>{0.0, 0.0, 1.0, 0.0}
+                : std::vector<double>{1.0, 0.0, 0.0, 0.0};
+            NeuralTrainingSession trainer(
+                NeuralParameterSnapshot(network, parameters), sgd(),
+                NeuralLossKind::MeanSquaredError, {!frozen_first, frozen_first});
+            // Complete one zero-gradient update before provoking errors.
+            (void)trainer.train_batch({{0.0}}, {{0.0}});
+            const auto before = trainer.export_checkpoint();
+            ARIADNE_TESTING_EXPECT_EQUAL(trainer.loss_batch({{1e308}}, {{-2.0}}), 2.0);
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::overflow_error, trainer.train_batch({{1e308}}, {{-2.0}}));
+            // Finite individual frozen weight derivatives still overflow
+            // their checked batch sum; freezing is not a license to skip it.
+            ARIADNE_TESTING_EXPECT_EQUAL(
+                trainer.loss_batch({{1e308}, {1e308}}, {{-1.0}, {-1.0}}), 0.5);
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::overflow_error,
+                trainer.train_batch({{1e308}, {1e308}}, {{-1.0}, {-1.0}}));
+            const auto after = trainer.export_checkpoint();
+            ARIADNE_TESTING_EXPECT_EQUAL(after.steps, before.steps);
+            ARIADNE_TESTING_PROVE(after.snapshot.values() == before.snapshot.values());
+            ARIADNE_TESTING_PROVE(after.first_moment == before.first_moment);
+            ARIADNE_TESTING_PROVE(after.second_moment == before.second_moment);
+            (void)trainer.train_batch({{0.0}}, {{0.0}});
+            ARIADNE_TESTING_EXPECT_EQUAL(trainer.steps(), before.steps + 1u);
+        }
+    }
+
     void test_validation_and_failure_atomicity() {
         auto opt = sgd();
         opt.learning_rate = 0.0;
@@ -608,6 +643,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_invalid_freeze_and_head);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_reuses_forward_semantics);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_batch_reduction_failure_is_atomic);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_frozen_derivative_checks_are_preserved);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_validation_and_failure_atomicity);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }
