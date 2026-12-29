@@ -27,6 +27,7 @@
  */
 
 #include "ann/inference.hpp"
+#include "training_forward.hpp"
 
 #include <cmath>
 #include <stdexcept>
@@ -117,7 +118,10 @@ struct ForwardTrace {
     std::vector<std::vector<double>> preactivations;
 };
 
-/** @brief Shared forward kernel; optionally cache intermediates for reverse mode. */
+/** @brief Shared forward kernel; optionally cache intermediates for reverse mode.
+ *  Dense-layer specialization of the primal/adjoint two-phase scheme
+ *  described in @cite Baydin2018AutomaticDifferentiation.
+ */
 std::vector<double> forward(const NeuralParameterSnapshot& snapshot,
                             const std::vector<double>& input,
                             ForwardTrace* trace = nullptr) {
@@ -153,13 +157,16 @@ std::vector<double> forward(const NeuralParameterSnapshot& snapshot,
     return current;
 }
 
-/** @brief Unchecked dimensions only: callers have validated the sample. */
-NeuralGradientResult differentiate_validated(
+/** @brief Reverse sweep of a trace produced for this same frozen snapshot.
+ *  Dense backpropagation follows the chain rule as in
+ *  @cite Rumelhart1986Backpropagation and the reverse-mode formulation
+ *  in @cite Baydin2018AutomaticDifferentiation.
+ *  The caller validates dimensions and cotangents before entry.
+ */
+NeuralGradientResult reverse_trace(
     const NeuralParameterSnapshot& snapshot,
-    const std::vector<double>& input,
+    const ForwardTrace& trace,
     const std::vector<double>& cotangent) {
-    ForwardTrace trace;
-    (void)forward(snapshot, input, &trace);
     const auto& layers = snapshot.network().layers();
     const auto& parameters = snapshot.values();
 
@@ -188,6 +195,15 @@ NeuralGradientResult differentiate_validated(
     }
     result.input_gradient = std::move(upstream);
     return result;
+}
+
+NeuralGradientResult differentiate_validated(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<double>& input,
+    const std::vector<double>& cotangent) {
+    ForwardTrace trace;
+    (void)forward(snapshot, input, &trace);
+    return reverse_trace(snapshot, trace, cotangent);
 }
 
 } // namespace
@@ -236,11 +252,18 @@ std::vector<std::vector<double>> input_jacobian(
     return jacobian;
 }
 
-NeuralBatchGradientResult differentiate_batch(
+namespace {
+
+/** @brief Shared reduction for standalone VJP and training.
+ *  When traces are supplied they were produced internally, in input order,
+ *  for this snapshot. No caller-owned trace crosses the public interface.
+ */
+NeuralBatchGradientResult differentiate_batch_impl(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& output_cotangents,
-    NeuralGradientReduction reduction) {
+    NeuralGradientReduction reduction,
+    const std::vector<ForwardTrace>* traces) {
     validate_reduction(reduction);
     if (inputs.size() != output_cotangents.size())
         throw std::invalid_argument("Mismatched neural gradient batch sizes");
@@ -254,8 +277,9 @@ NeuralBatchGradientResult differentiate_batch(
         {}, std::vector<double>(snapshot.network().parameter_count(), 0.0)};
     result.input_gradients.reserve(inputs.size());
     for (std::size_t n = 0; n < inputs.size(); ++n) {
-        auto gradient = differentiate_validated(
-            snapshot, inputs[n], output_cotangents[n]);
+        auto gradient = traces
+                            ? reverse_trace(snapshot, (*traces)[n], output_cotangents[n])
+                            : differentiate_validated(snapshot, inputs[n], output_cotangents[n]);
         result.input_gradients.push_back(std::move(gradient.input_gradient));
         for (std::size_t p = 0; p < result.parameter_gradient.size(); ++p)
             result.parameter_gradient[p] = finite_fma(
@@ -270,6 +294,34 @@ NeuralBatchGradientResult differentiate_batch(
             value /= divisor;
     }
     return result;
+}
+
+} // namespace
+
+NeuralBatchGradientResult differentiate_batch(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& output_cotangents,
+    NeuralGradientReduction reduction) {
+    return differentiate_batch_impl(snapshot, inputs, output_cotangents, reduction, nullptr);
+}
+
+NeuralBatchGradientResult differentiate_batch_with_predictions(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents) {
+    if (inputs.empty())
+        throw std::invalid_argument("Cannot mean-reduce an empty neural batch");
+    for (const auto& input: inputs)
+        validate_input(snapshot.network(), input);
+    std::vector<ForwardTrace> traces(inputs.size());
+    std::vector<std::vector<double>> predictions;
+    predictions.reserve(inputs.size());
+    for (std::size_t n = 0; n < inputs.size(); ++n)
+        predictions.push_back(forward(snapshot, inputs[n], &traces[n]));
+    const auto output_cotangents = cotangents(predictions);
+    return differentiate_batch_impl(snapshot, inputs, output_cotangents,
+                                    NeuralGradientReduction::Mean, &traces);
 }
 
 } // namespace Ariadne::NeuralCpu

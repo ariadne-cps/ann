@@ -1231,7 +1231,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | Phase | Deliverable | Status |
 |---|---|---|
 | E0 | Benchmark suite, baseline and profiling | Initial local evidence gate completed; expanded scalability qualification remains in E8–E12 |
-| E1 | Reuse forward trace during training | Planned |
+| E1 | Reuse forward trace during training | Implemented; CI and matched local benchmark pending |
 | E2 | Reusable workspaces and contiguous layouts | Planned |
 | E3 | Selective backpropagation and direct gradient accumulation | Planned |
 | E4 | Shared native matrix/vector primitives | Planned |
@@ -1703,3 +1703,46 @@ No engine change in this evidence update. At inspection the current
 main had all 18 available CI checks successful, including both
 Windows Release jobs; Format not reported. New commit qualification
 is separate.
+
+### E1 one forward evaluation per training sample (2026-12-29)
+
+Separate the existing native CPU reverse sweep from trace construction.
+Training now obtains predictions and private per-sample forward traces in
+one batch pass, computes the existing loss/cotangents with the same loop
+and scaling, and invokes the shared reverse sweep and batch reduction.
+A private, source-only callback interface connects training.cpp to
+inference.cpp once per batch; no public tape, new backend or API change.
+Keep the existing inference-only path, standalone VJP, Jacobian,
+parameter-gradient allocation and input-adjoint computation. E2/E3/E9
+remain separate. All inputs and targets are validated before numerical
+work, loss is fully evaluated before reverse, cotangents remain checked,
+finite arithmetic and parameter/sample accumulation order are unchanged,
+and optimizer updates remain transactional. Retain the existing snapshot
+copy and optimizer update code for a focused E1 comparison.
+
+Trade-off: holding traces for all samples temporarily increases memory
+from one sample's activations/preactivations to batch-size times the
+network activation footprint. Do not equate this with batch-size times
+parameter count. E2 will address workspace/layout, and E3 will eliminate
+per-sample full gradient allocations. Preserve the observed error
+semantics rather than interleaving loss and reverse sample-by-sample in
+this increment.
+
+Add an independent recomputing inference/VJP C++ regression oracle for
+MSE and BCE logits, every activation, multi-output and multi-step SGD;
+check returned loss, moments and parameters, malformed last input after
+successful steps, and rollback on a nonfinite input adjoint despite
+finite loss. Existing optimizer, freeze and checkpoint tests unchanged.
+Document the dense backpropagation and two-phase reverse AD methods at
+their implementation sites with verified Nature/JMLR references in
+doc/references.bib; shared Doxygen generation is coordinated separately.
+
+Parent d63cb6abcdd4f4f2baac7d80cc2a0e7db66a0425 had 14 successful,
+four pending checks and no reported Format. No measured improvement
+claimed. Qualify new CI and run paired local Release comparisons using
+OLD d63cb6a versus this E1 revision, separate worktrees/builds, identical
+compiler/settings, seeds, shapes and alternating run order. Prior E0
+profiling predicts at most about 1.45x if the redundant forward cost
+vanishes without compensating overhead. Compare training loss, numerical
+results, inference/VJP unchanged controls and peak RSS; E1 remains open
+until these checks are reviewed.

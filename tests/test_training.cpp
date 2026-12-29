@@ -469,6 +469,74 @@ class TestTraining : public Testing::ContextFixture {
                               std::vector<double>({2.0, 1.0, 3.0, 0.0}));
     }
 
+    void test_training_reuses_forward_semantics() {
+        // Independent, deliberately recomputed inference and VJP oracle.
+        // Cover every activation, multiple output cotangents and successive steps.
+        const NeuralNetwork network(2, {{3, NeuralActivation::Tanh},
+                                       {3, NeuralActivation::Relu},
+                                       {3, NeuralActivation::Sigmoid},
+                                       {2, NeuralActivation::Softplus},
+                                       {2, NeuralActivation::Identity}});
+        const auto initial = neural_initialize_parameters(network, 123u);
+        const std::vector<std::vector<double>> inputs{{0.25, -0.5}, {-1.0, 0.75}, {0.0, 0.0}};
+        const std::vector<std::vector<double>> targets{{0.0, 1.0}, {0.25, 0.75}, {1.0, 0.0}};
+        for (const auto loss: {NeuralLossKind::MeanSquaredError, NeuralLossKind::BinaryCrossEntropyWithLogits}) {
+            const auto options = sgd(0.125);
+            NeuralTrainingSession trainer(initial, options, loss);
+            for (unsigned step = 0; step < 3u; ++step) {
+                const auto before = trainer.export_snapshot();
+                const NeuralExecutionSession execution(before);
+                const double expected_loss = trainer.loss_batch(inputs, targets);
+                auto cotangents = execution.infer_batch(inputs);
+                for (std::size_t n = 0; n < inputs.size(); ++n) {
+                    for (std::size_t o = 0; o < targets[n].size(); ++o) {
+                        const double y = cotangents[n][o];
+                        double prediction = y;
+                        if (loss == NeuralLossKind::BinaryCrossEntropyWithLogits) {
+                            if (y >= 0.0)
+                                prediction = 1.0 / (1.0 + std::exp(-y));
+                            else {
+                                const double e = std::exp(y);
+                                prediction = e / (1.0 + e);
+                            }
+                        }
+                        cotangents[n][o] = prediction - targets[n][o];
+                    }
+                }
+                const auto reference = execution.differentiate_batch(
+                    inputs, cotangents, NeuralGradientReduction::Mean);
+                const double actual_loss = trainer.train_batch(inputs, targets);
+                ARIADNE_TESTING_EXPECT_EQUAL(actual_loss, expected_loss);
+                const auto checkpoint = trainer.export_checkpoint();
+                ARIADNE_TESTING_EXPECT_EQUAL(checkpoint.steps, static_cast<std::size_t>(step + 1u));
+                ARIADNE_TESTING_PROVE(checkpoint.first_moment == reference.parameter_gradient);
+                for (std::size_t p = 0; p < before.values().size(); ++p)
+                    ARIADNE_TESTING_PROVE(std::abs(checkpoint.snapshot.values()[p] -
+                        (before.values()[p] - options.learning_rate * reference.parameter_gradient[p])) < 1e-14);
+            }
+            const auto before = trainer.export_checkpoint();
+            auto bad_inputs = inputs;
+            bad_inputs.back().pop_back();
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument, trainer.train_batch(bad_inputs, targets));
+            const auto after = trainer.export_checkpoint();
+            ARIADNE_TESTING_EXPECT_EQUAL(after.steps, before.steps);
+            ARIADNE_TESTING_PROVE(after.snapshot.values() == before.snapshot.values());
+            ARIADNE_TESTING_PROVE(after.first_moment == before.first_moment);
+            ARIADNE_TESTING_PROVE(after.second_moment == before.second_moment);
+        }
+        // Finite predictions and loss, but an overflowing input adjoint.
+        // E1 must still reject it, although training does not return input gradients.
+        NeuralTrainingSession overflow(affine(1e308, 0.0), sgd());
+        ARIADNE_TESTING_EXPECT_EQUAL(overflow.loss_batch({{0.0}}, {{2.0}}), 2.0);
+        const auto before = overflow.export_checkpoint();
+        ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error, overflow.train_batch({{0.0}}, {{2.0}}));
+        const auto after = overflow.export_checkpoint();
+        ARIADNE_TESTING_EXPECT_EQUAL(after.steps, before.steps);
+        ARIADNE_TESTING_PROVE(after.snapshot.values() == before.snapshot.values());
+        ARIADNE_TESTING_PROVE(after.first_moment == before.first_moment);
+        ARIADNE_TESTING_PROVE(after.second_moment == before.second_moment);
+    }
+
     void test_validation_and_failure_atomicity() {
         auto opt = sgd();
         opt.learning_rate = 0.0;
@@ -516,6 +584,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_layer_freeze_sgd_and_adamw);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_head_replacement_and_fine_tuning);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_invalid_freeze_and_head);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_reuses_forward_semantics);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_validation_and_failure_atomicity);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
 }

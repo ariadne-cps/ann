@@ -36,6 +36,7 @@
 #include <utility>
 
 #include "ann/backend.hpp"
+#include "training_forward.hpp"
 
 namespace Ariadne {
 namespace {
@@ -86,14 +87,13 @@ struct LossEvaluation {
     std::vector<std::vector<double>> output_cotangents;
 };
 
-LossEvaluation evaluate(const NeuralExecutionSession& execution,
-                        NeuralLossKind kind,
-                        const std::vector<std::vector<double>>& inputs,
-                        const std::vector<std::vector<double>>& targets,
-                        bool with_gradient) {
+void validate_training_batch(const NeuralNetwork& network,
+                             NeuralLossKind kind,
+                             const std::vector<std::vector<double>>& inputs,
+                             const std::vector<std::vector<double>>& targets) {
     if (inputs.empty() || inputs.size() != targets.size())
         throw std::invalid_argument("Neural training batch must be nonempty and matched");
-    const std::size_t outputs = execution.snapshot().network().output_dimension();
+    const std::size_t outputs = network.output_dimension();
     for (const auto& row: targets) {
         if (row.size() != outputs)
             throw std::invalid_argument("Wrong neural training target dimension");
@@ -105,12 +105,19 @@ LossEvaluation evaluate(const NeuralExecutionSession& execution,
         }
     }
 
-    auto predictions = execution.infer_batch(inputs);
+}
+
+LossEvaluation evaluate_predictions(
+    NeuralLossKind kind,
+    const std::vector<std::vector<double>>& predictions,
+    const std::vector<std::vector<double>>& targets,
+    bool with_gradient) {
+    const std::size_t outputs = predictions.front().size();
     std::vector<std::vector<double>> cotangents;
     if (with_gradient)
-        cotangents.reserve(inputs.size());
+        cotangents.reserve(predictions.size());
     double total = 0.0;
-    for (std::size_t n = 0; n < inputs.size(); ++n) {
+    for (std::size_t n = 0; n < predictions.size(); ++n) {
         std::vector<double> cotangent;
         if (with_gradient)
             cotangent.reserve(outputs);
@@ -143,7 +150,7 @@ LossEvaluation evaluate(const NeuralExecutionSession& execution,
         if (with_gradient)
             cotangents.push_back(std::move(cotangent));
     }
-    const double divisor = static_cast<double>(inputs.size());
+    const double divisor = static_cast<double>(predictions.size());
     return {finite(total / divisor), std::move(cotangents)};
 }
 
@@ -238,7 +245,8 @@ double NeuralTrainingSession::loss_batch(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& targets) const {
     NeuralExecutionSession execution(snapshot_);
-    return evaluate(execution, loss_, inputs, targets, false).mean_loss;
+    validate_training_batch(execution.snapshot().network(), loss_, inputs, targets);
+    return evaluate_predictions(loss_, execution.infer_batch(inputs), targets, false).mean_loss;
 }
 
 double NeuralTrainingSession::train_batch(
@@ -247,9 +255,14 @@ double NeuralTrainingSession::train_batch(
     if (steps_ == std::numeric_limits<std::size_t>::max())
         throw std::overflow_error("Neural optimizer step count overflow");
     NeuralExecutionSession execution(snapshot_);
-    auto evaluated = evaluate(execution, loss_, inputs, targets, true);
-    auto gradients = execution.differentiate_batch(
-        inputs, evaluated.output_cotangents, NeuralGradientReduction::Mean);
+    validate_training_batch(execution.snapshot().network(), loss_, inputs, targets);
+    double mean_loss = 0.0;
+    auto gradients = NeuralCpu::differentiate_batch_with_predictions(
+        execution.snapshot(), inputs, [&](const auto& predictions) {
+            auto evaluated = evaluate_predictions(loss_, predictions, targets, true);
+            mean_loss = evaluated.mean_loss;
+            return std::move(evaluated.output_cotangents);
+        });
     auto updated = snapshot_.export_values();
     auto first = first_moment_;
     auto second = second_moment_;
@@ -297,7 +310,7 @@ double NeuralTrainingSession::train_batch(
     first_moment_.swap(first);
     second_moment_.swap(second);
     steps_ = next_step;
-    return evaluated.mean_loss;
+    return mean_loss;
 }
 
 NeuralParameterSnapshot neural_initialize_parameters(
