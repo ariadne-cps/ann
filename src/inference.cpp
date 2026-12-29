@@ -163,17 +163,16 @@ void forward_layer(const std::vector<double>& parameters,
                    std::span<double> next,
                    std::span<double> preactivation = {}) {
     const std::span<const double> values(parameters);
-    for (std::size_t output = 0; output < layer.outputs; ++output) {
-        const std::size_t offset = layer.weights_offset + output * layer.inputs;
-        const double sum = DenseKernel::affine_row(
-            values.subspan(offset, layer.inputs), current,
-            parameters[layer.biases_offset + output]);
-        if (!preactivation.empty())
-            preactivation[output] = sum;
-        // Finite bias plus finite_fma accumulation; every supported
-        // activation maps finite inputs to finite outputs.
-        next[output] = activate(layer.activation, sum);
-    }
+    const auto layer_weights = values.subspan(
+        layer.weights_offset, layer.outputs * layer.inputs);
+    const auto layer_biases = values.subspan(layer.biases_offset, layer.outputs);
+    // When no trace is requested, write affine results directly into next
+    // and activate them in place. Traced forward keeps preactivations in
+    // their dedicated trace slice.
+    const auto affine_output = preactivation.empty() ? next : preactivation;
+    DenseKernel::affine_rows_native(layer_weights, current, layer_biases, affine_output);
+    for (std::size_t output = 0; output < layer.outputs; ++output)
+        next[output] = activate(layer.activation, affine_output[output]);
 }
 
 /** @brief Two disjoint, operation-local buffers for hidden-layer values.
@@ -273,6 +272,8 @@ void reverse_trace(
         // Accumulation must start at positive zero for each layer and
         // sample; no value from an earlier use of this slot may survive.
         std::fill(previous.begin(), previous.end(), 0.0);
+        // Dispatch once for this layer, outside the output-neuron loop.
+        const auto reverse_kernel = DenseKernel::select_reverse_row<Accumulate>(layer.inputs);
         const auto activated = layout.activation(row, index, layer.outputs);
         const auto preactivated = layout.preactivation(row, index, layer.outputs);
         const auto layer_input = index == 0
@@ -285,9 +286,8 @@ void reverse_trace(
             DenseKernel::write_gradient<Accumulate>(
                 parameter_gradient[layer.biases_offset + o], delta);
             const std::size_t weight_offset = layer.weights_offset + o * layer.inputs;
-            DenseKernel::reverse_row<Accumulate>(
-                parameters.subspan(weight_offset, layer.inputs), layer_input, delta,
-                parameter_gradient.subspan(weight_offset, layer.inputs), previous);
+            reverse_kernel(parameters.subspan(weight_offset, layer.inputs), layer_input, delta,
+                           parameter_gradient.subspan(weight_offset, layer.inputs), previous);
         }
         upstream = previous;
     }

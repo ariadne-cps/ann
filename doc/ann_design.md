@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | E5e1/e2 local evidence recorded; E5e3a scalar hardware FMA control implemented; E5e3b dispatch and E5e3c qualification pending |
+| E5 | Portable and SIMD microkernels | E5e3a scalar FMA control implemented; E5e3b provisional ARM/AVX dispatch integrated in engine; E5e3c end-to-end qualification and scalar-FMA control measurement pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -2933,3 +2933,61 @@ sweeps. No measurements in CI. Parent 7c3a00e had 14 successful
 and four pending Windows checks at inspection, no known failures,
 Format not returned. New CI pending; no local performance or
 compiled instruction claim.
+
+### E5e3b provisional native forward/reverse dispatch (2026-12-29)
+
+Integrate only the candidates supported by the matched E5e2 host
+evidence. In forward_layer, form the layer's contiguous canonical
+row-major weight span and bias span once; call affine_rows_native
+once per layer, then apply activation in output order. For traced
+forward, affine values are written into the dedicated preactivation
+slice; inference-only forward writes into next and activates in
+place. The common path therefore retains trace, activation and
+scratch ownership and does not create a second forward algorithm.
+
+ARM64 ACLE: for at least two outputs use NEON; when input width >=127
+and output count >=4, use portable four-output groups, then NEON
+for a two-output remainder and scalar for a one-output remainder.
+The width threshold is provisional to the measured M2 Ultra; do not
+fit a more granular crossover from one ARM host. Other ARM shapes
+use NEON pairs and scalar tails. x86-64 GCC/Clang: for at least four
+outputs use the guarded AVX+FMA target implementation; smaller
+output counts retain scalar until scalar-FMA controls are measured.
+Other x86 shapes and unsupported compilers/toolchains remain scalar.
+No production selection of the scalar-FMA control in this increment.
+
+For reverse, select a function pointer once before each layer's
+output loop: ARM64 NEON for input width >=2; GCC/Clang x86-64
+AVX+FMA for width >=4 after CPU+OS feature detection; scalar
+otherwise. The x86 selector returns the target-specific implementation
+only after the guard, so feature detection is not repeated per output.
+No dispatch within a feature loop. No persistent CPU-state cache.
+The explicit benchmark candidates and scalar oracle remain available.
+
+Preserve each output's increasing-feature FMA order, each parameter's
+sample reduction order, separately rounded/checked gradient products,
+all intermediate finite checks, activation ordering and transactional
+training behavior. No fast-math, reassociation, external BLAS or
+CPU runtime. On non-ACLE ARM/MSVC and non-GCC/Clang x86, retain scalar
+functional fallback. The selection is provisional to M2 Ultra and
+Xeon W-2155 evidence, not universal architecture thresholds.
+
+Add a full-dispatch test that compares affine_rows_native and the
+selected reverse function pointer bitwise with scalar over odd,
+short and wide rows, output counts including tails, offset spans,
+signed zero, subnormal and repeated accumulation. Existing engine
+derivative, training, checkpoint, failure and convergence tests run
+through the actual selected paths on supported CI architectures.
+The selector is per layer and the forward selector per layer; no
+selection on every neuron or feature. The scalar-FMA control remains
+benchmark/test-only until E5e3c.
+
+Parent d37c7b2174744b080cc55981fa6cf991ceb305a6 had 17 successful
+checks and one macOS ARM Release check in progress at review, no
+failures known, Format not returned. New dispatch CI pending. E5e3c
+must compare old E3 scalar engine with this revision on both local
+hosts using matched Release builds, fixed-work and epoch workloads,
+short/single-output and Jacobian controls; separately measure x86
+scalar-fma vs scalar vs AVX+FMA for output counts 1..4 and odd
+widths, inspect engine machine code and adjust only evidence-backed
+thresholds. No benchmarks in CI and no speedup claimed yet.

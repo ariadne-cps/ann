@@ -434,6 +434,59 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         }
     }
 
+    void test_native_kernel_dispatch() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        check_affine_rows_candidate(Kernel::affine_rows_native);
+
+        const double eps = std::ldexp(1.0, -27);
+        const std::vector<double> data{0.0, -0.0, 1.0 + eps, -1.0,
+                                       std::numeric_limits<double>::denorm_min(), 0.375};
+        for (std::size_t width: {0u, 1u, 2u, 3u, 4u, 5u, 7u, 8u, 31u, 127u}) {
+            std::vector<double> weights(width + 2u), input(width + 2u);
+            for (std::size_t i = 0; i < width + 2u; ++i) {
+                weights[i] = data[i % data.size()];
+                input[i] = data[(i + 2u) % data.size()];
+            }
+            const auto w = std::span<const double>(weights).subspan(1u, width);
+            const auto x = std::span<const double>(input).subspan(1u, width);
+            for (bool accumulate: {false, true}) {
+                std::vector<double> expected_gradient(width + 2u, -1.0);
+                std::vector<double> expected_previous(width + 2u, -0.0);
+                auto actual_gradient = expected_gradient;
+                auto actual_previous = expected_previous;
+                for (double delta: {1.0 - eps, -0.0, -0.5, 0.25}) {
+                    if (accumulate) {
+                        Kernel::reverse_row_scalar<true>(
+                            w, x, delta,
+                            std::span<double>(expected_gradient).subspan(1u, width),
+                            std::span<double>(expected_previous).subspan(1u, width));
+                        Kernel::select_reverse_row<true>(width)(
+                            w, x, delta,
+                            std::span<double>(actual_gradient).subspan(1u, width),
+                            std::span<double>(actual_previous).subspan(1u, width));
+                    } else {
+                        Kernel::reverse_row_scalar<false>(
+                            w, x, delta,
+                            std::span<double>(expected_gradient).subspan(1u, width),
+                            std::span<double>(expected_previous).subspan(1u, width));
+                        Kernel::select_reverse_row<false>(width)(
+                            w, x, delta,
+                            std::span<double>(actual_gradient).subspan(1u, width),
+                            std::span<double>(actual_previous).subspan(1u, width));
+                    }
+                    for (std::size_t i = 0; i < width + 2u; ++i) {
+                        ARIADNE_TESTING_EXPECT_EQUAL(
+                            std::bit_cast<std::uint64_t>(expected_gradient[i]),
+                            std::bit_cast<std::uint64_t>(actual_gradient[i]));
+                        ARIADNE_TESTING_EXPECT_EQUAL(
+                            std::bit_cast<std::uint64_t>(expected_previous[i]),
+                            std::bit_cast<std::uint64_t>(actual_previous[i]));
+                    }
+                }
+            }
+        }
+    }
+
     void test_independent_forward_accumulators() {
         namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
         check_affine_rows_candidate(Kernel::affine_rows_portable);
@@ -563,6 +616,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_avx_fma_reverse_tile);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_independent_forward_accumulators);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);

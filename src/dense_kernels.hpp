@@ -602,15 +602,85 @@ inline void reverse_row_avx_fma(std::span<const double>, std::span<const double>
 
 #endif
 
+/** @brief Native forward selection at the dense-layer boundary.
+ *
+ *  ARM64: NEON for at least two outputs; for wide (>=127 feature)
+ *  layers, use portable four-output groups followed by a NEON/scalar
+ *  remainder. The crossover is a provisional M2 Ultra result.
+ *  x86-64: AVX+FMA for at least four outputs when CPU and OS state
+ *  support it. Other builds and shapes retain the scalar reference.
+ *  The selected implementation is chosen once per layer, not per
+ *  feature or output. All candidates preserve each output's feature
+ *  order and checked intermediate arithmetic.
+ */
+inline void affine_rows_native(std::span<const double> weights,
+                               std::span<const double> input,
+                               std::span<const double> biases,
+                               std::span<double> output) {
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(_MSC_VER)
+    if (input.size() >= 127u && output.size() >= 4u) {
+        const std::size_t grouped_rows = output.size() - output.size() % 4u;
+        affine_rows_portable(weights.first(grouped_rows * input.size()), input,
+                             biases.first(grouped_rows), output.first(grouped_rows));
+        const std::size_t remainder = output.size() - grouped_rows;
+        if (remainder >= 2u)
+            affine_rows_neon(weights.subspan(grouped_rows * input.size()), input,
+                             biases.subspan(grouped_rows), output.subspan(grouped_rows));
+        else if (remainder != 0u)
+            affine_rows_scalar(weights.subspan(grouped_rows * input.size()), input,
+                               biases.subspan(grouped_rows), output.subspan(grouped_rows));
+        return;
+    }
+    if (output.size() >= 2u) {
+        affine_rows_neon(weights, input, biases, output);
+        return;
+    }
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+    if (output.size() >= 4u && avx_fma_available()) {
+        Detail::affine_rows_avx_fma_impl(weights, input, biases, output);
+        return;
+    }
+#endif
+    affine_rows_scalar(weights, input, biases, output);
+}
+
+/** @brief Function pointer selected once for a reverse dense layer. */
+template<bool Accumulate>
+using ReverseRowKernel = void (*)(std::span<const double>, std::span<const double>,
+                                  double, std::span<double>, std::span<double>);
+
+/** @brief Select a checked reverse kernel once per layer.
+ *
+ *  ARM64 uses NEON for at least two input features. GCC/Clang x86-64
+ *  uses AVX+FMA for at least four features when the CPU and OS support
+ *  the required state. Other shapes/platforms retain scalar arithmetic.
+ *  The x86 selector returns the target-specific implementation only
+ *  after checking availability; callers must not cache the pointer
+ *  beyond this operation. This avoids repeated feature detection for
+ *  every output neuron.
+ */
+template<bool Accumulate>
+inline ReverseRowKernel<Accumulate> select_reverse_row(std::size_t width) {
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(_MSC_VER)
+    if (width >= 2u)
+        return &reverse_row_neon<Accumulate>;
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+    if (width >= 4u && avx_fma_available())
+        return &Detail::reverse_row_avx_fma_impl<Accumulate>;
+#endif
+    return &reverse_row_scalar<Accumulate>;
+}
+
 /** @brief Selected native reverse implementation.
- *  Retain the scalar production path until candidates are qualified.
+ *  Standalone callers pay one selection per row; the engine selects once
+ *  per layer through select_reverse_row and calls the returned kernel.
  */
 template<bool Accumulate>
 inline void reverse_row(std::span<const double> weights,
-                        std::span<const double> input, double delta,
+                        const std::span<const double> input, double delta,
                         std::span<double> gradient,
                         std::span<double> previous) {
-    reverse_row_scalar<Accumulate>(weights, input, delta, gradient, previous);
+    select_reverse_row<Accumulate>(weights.size())(weights, input, delta, gradient, previous);
 }
 
 } // namespace Ariadne::NeuralCpu::DenseKernel
