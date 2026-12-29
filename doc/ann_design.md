@@ -1348,3 +1348,15 @@ validation. This benchmark-specific stopping loop is not the E10 production
 stopping API. Prior tip: 18 successful available checks; Format not returned.
 Memory profiling, repeatability of convergence outcomes across trials, and
 local baseline measurements remain pending. No runtime changes.
+
+### E0 replay and memory instrumentation
+
+Epoch trials now compare initial/final validation loss, completed epochs,
+steps and exact parameter values against the first trial, outside timing.
+CSV floating-point output uses max_digits10. Report process-wide peak RSS
+in bytes on Linux/macOS via getrusage; unsupported platforms explicitly
+report unavailable. This high-water mark includes setup, all operations and
+replay verification; isolate a shape/batch in a fresh process for comparisons.
+It is not a per-operation allocation count or a kernel workspace measurement.
+Allocation profiling and platform-specific memory extensions remain open.
+No runtime changes. New CI and local execution remain unverified.

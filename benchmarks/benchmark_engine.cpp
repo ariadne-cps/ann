@@ -30,6 +30,11 @@
 #include <cstdint>
 #include <cstddef>
 #include <iostream>
+#include <iomanip>
+#include <limits>
+#if defined(__unix__) || defined(__APPLE__)
+#include <sys/resource.h>
+#endif
 #include <random>
 #include <utility>
 #include <stdexcept>
@@ -44,6 +49,23 @@
 namespace {
 using namespace Ariadne;
 namespace Bench = Ariadne::Benchmarking;
+
+// Process-wide high-water mark, not per-operation allocation accounting.
+void report_peak_memory() {
+#if defined(__unix__) || defined(__APPLE__)
+    struct rusage usage {};
+    if (getrusage(RUSAGE_SELF, &usage) == 0) {
+#if defined(__APPLE__)
+        const auto bytes = static_cast<std::uint64_t>(usage.ru_maxrss);
+#else
+        const auto bytes = static_cast<std::uint64_t>(usage.ru_maxrss) * 1024u;
+#endif
+        std::cerr << "process_peak_rss_bytes," << bytes << '\n';
+        return;
+    }
+#endif
+    std::cerr << "process_peak_rss_bytes,unavailable\n";
+}
 
 struct Shape {
     const char* name;
@@ -161,6 +183,11 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         double initial_loss = 0.0, final_loss = 0.0;
         std::size_t steps = 0u;
         unsigned completed_epochs = 0u;
+        bool have_reference = false;
+        double reference_initial = 0.0, reference_final = 0.0;
+        std::size_t reference_steps = 0u;
+        unsigned reference_epochs = 0u;
+        std::vector<double> reference_parameters;
         report(selection.target_loss > 0.0 ? "time_to_target" : "train_epochs", [&] {
             for (unsigned epoch = 0; epoch < selection.epochs; ++epoch) {
                 if (selection.target_loss > 0.0 && final_loss <= selection.target_loss)
@@ -191,6 +218,19 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
             if (steps != static_cast<std::size_t>(completed_epochs) * ((selection.dataset_size + batch - 1u) / batch) ||
                 !std::isfinite(initial_loss) || !std::isfinite(final_loss))
                 throw std::runtime_error("invalid epoch trial");
+            const auto snapshot = trainer.export_snapshot();
+            if (!have_reference) {
+                reference_initial = initial_loss;
+                reference_final = final_loss;
+                reference_steps = steps;
+                reference_epochs = completed_epochs;
+                reference_parameters = snapshot.values();
+                have_reference = true;
+            } else if (initial_loss != reference_initial || final_loss != reference_final ||
+                       steps != reference_steps || completed_epochs != reference_epochs ||
+                       snapshot.values() != reference_parameters) {
+                throw std::runtime_error("non-reproducible epoch trial");
+            }
         });
         std::cerr << "validation," << shape.name << ',' << batch << ',' << selection.seed
                   << ',' << completed_epochs << ',' << steps << ',' << initial_loss
@@ -270,6 +310,8 @@ int main(int argc, const char* argv[]) {
         if (selection.target_loss > 0.0 && selection.epochs == 0u)
             throw std::invalid_argument("target loss requires an epoch budget");
         const Bench::Runner runner(0u, 1u);
+        std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
+        std::cerr << std::setprecision(std::numeric_limits<double>::max_digits10);
         std::cout << "shape,parameters,batch,seed,operation,median_ns\n";
         const Shape shapes[] = {
             {"pendulum", 2u, 32u, 2u, 1u},
@@ -294,6 +336,7 @@ int main(int argc, const char* argv[]) {
         }
         if (!matched)
             throw std::invalid_argument("unknown workload shape");
+        report_peak_memory();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "benchmark_engine: " << error.what() << '\n';
