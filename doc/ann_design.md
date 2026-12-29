@@ -1304,3 +1304,35 @@ explicit selection permits larger stress cases. The previous tip had 18
 successful check runs at inspection; Format was not present in that response.
 No runtime changes or measured performance claims. Independent validation,
 convergence and memory measurement remain pending.
+
+
+### E0 independent validation and fixed-epoch workload
+
+Optional --epochs enables a deterministic 1024-state training set and
+independently seeded 256-state held-out set, with a nonlinear teacher.
+Fixed-order minibatches include the final partial batch. Timing includes
+batch materialization, optimizer updates and final validation; initial
+validation and dataset generation are outside timing. Report initial/final
+held-out loss and completed steps separately on stderr. This is a synthetic
+behavioral-cloning proxy, not a closed-loop controller qualification or
+time-to-target benchmark. The prior tip returned 18 successful checks;
+Format was absent from the response. New qualification pending.
+
+### Learning paradigm independence (architectural requirement)
+
+The common native engine must support both imitation learning and reinforcement
+learning without separate numerical implementations. Current supervised
+MSE/BCE training supports behavioral cloning only; complete RL is not yet
+implemented. Design future objective interfaces around reusable forward traces,
+caller-supplied output cotangents and explicit parameter-gradient optimizer
+updates, with shape, snapshot identity, reduction and finite-value checks.
+Support coordinated independent sessions (actor/critic and target networks),
+policy distributions, trajectory/replay data and generic progress metrics as
+later requirements. Preserve transactional optimizer updates and canonical
+snapshot/checkpoint contracts. ANN owns generic learning algorithms and
+abstract environment contracts; System/Evolution/Reasoning or application
+adapters own dynamics, rollout execution, reward formulation and formal
+verification. No reverse production dependency. Prioritize continuous control;
+investigate behavioral cloning, DAgger, PPO, TD3 and SAC with verified primary
+citations in Doxygen before implementation. Add paradigm-specific benchmarks
+when those capabilities exist; do not interrupt E0 or claim RL support now.

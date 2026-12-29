@@ -30,6 +30,8 @@
 #include <cstdint>
 #include <cstddef>
 #include <iostream>
+#include <random>
+#include <utility>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -51,6 +53,7 @@ struct Shape {
 struct Options {
     unsigned batch = 0u;
     unsigned samples = 5u;
+    unsigned epochs = 0u;
     std::uint64_t seed = 42u;
     std::string shape;
 };
@@ -136,6 +139,52 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                if (trainer.steps() != 1u || !std::isfinite(loss))
                    throw std::runtime_error("invalid training result");
            });
+    if (selection.epochs != 0u) {
+        // Independent pseudorandom streams for training and held-out states.
+        const auto dataset = [&](std::size_t count, std::uint64_t seed) {
+            std::mt19937_64 random(seed);
+            std::vector<std::vector<double>> x(count, std::vector<double>(shape.inputs));
+            std::vector<std::vector<double>> y(count, std::vector<double>(shape.outputs));
+            for (std::size_t n = 0; n < count; ++n) {
+                for (double& value: x[n])
+                    value = 2.0 * static_cast<double>(random() >> 11u) / 9007199254740992.0 - 1.0;
+                for (std::size_t o = 0; o < shape.outputs; ++o)
+                    y[n][o] = std::tanh(x[n][o % shape.inputs] +
+                                        0.3 * x[n][(o + 1u) % shape.inputs]);
+            }
+            return std::make_pair(std::move(x), std::move(y));
+        };
+        const auto training = dataset(1024u, selection.seed);
+        const auto validation = dataset(256u, selection.seed ^ UINT64_C(0x9e3779b97f4a7c15));
+        double initial_loss = 0.0, final_loss = 0.0;
+        std::size_t steps = 0u;
+        report("train_epochs", [&] {
+            for (unsigned epoch = 0; epoch < selection.epochs; ++epoch) {
+                for (std::size_t begin = 0; begin < training.first.size(); begin += batch) {
+                    const auto end = std::min(begin + batch, training.first.size());
+                    using Difference = std::vector<std::vector<double>>::difference_type;
+                    const auto first = static_cast<Difference>(begin);
+                    const auto last = static_cast<Difference>(end);
+                    const std::vector<std::vector<double>> x(training.first.begin() + first, training.first.begin() + last);
+                    const std::vector<std::vector<double>> y(training.second.begin() + first, training.second.begin() + last);
+                    (void)trainer.train_batch(x, y);
+                }
+            }
+            final_loss = trainer.loss_batch(validation.first, validation.second);
+            Bench::keep_alive(final_loss);
+        }, [&] {
+            trainer = NeuralTrainingSession(initial, options);
+            initial_loss = trainer.loss_batch(validation.first, validation.second);
+        }, [&] {
+            steps = trainer.steps();
+            if (steps != static_cast<std::size_t>(selection.epochs) * ((1024u + batch - 1u) / batch) ||
+                !std::isfinite(initial_loss) || !std::isfinite(final_loss))
+                throw std::runtime_error("invalid epoch trial");
+        });
+        std::cerr << "validation," << shape.name << ',' << batch << ',' << selection.seed
+                  << ',' << selection.epochs << ',' << steps << ',' << initial_loss
+                  << ',' << final_loss << '\n';
+    }
 }
 } // namespace
 
@@ -170,6 +219,14 @@ int main(int argc, const char* argv[]) {
             [&selection](const String& value) -> VoidFunction {
                 const std::string name(value);
                 return [&selection, name] { selection.shape = name; };
+            }));
+        parsers.append(make_valued_argument_parser(
+            "", "epochs", "Optional fixed-epoch campaign (1..1000)",
+            [&selection](const String& value) -> VoidFunction {
+                const auto n = Bench::parse_unsigned<unsigned>(value);
+                if (n == 0u || n > 1000u)
+                    throw std::invalid_argument("epoch count out of range");
+                return [&selection, n] { selection.epochs = n; };
             }));
         Bench::CommandLine cli;
         ThreadManager::instance();
