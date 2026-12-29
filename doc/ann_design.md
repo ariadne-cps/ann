@@ -1233,7 +1233,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E0 | Benchmark suite, baseline and profiling | Initial local evidence gate completed; expanded scalability qualification remains in E8–E12 |
 | E1 | Reuse forward trace during training | Implemented; 18 available CI checks passed and paired local benchmark reviewed; small-batch anomaly tracked in E2/E12 qualification |
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
-| E3 | Selective backpropagation and direct gradient accumulation | E3a CI green; E3b selective output storage implemented with strict arithmetic contract; E3c matched local qualification pending |
+| E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | Planned |
 | E5 | Portable and SIMD microkernels | Planned |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
@@ -2144,3 +2144,139 @@ and epoch runs, isolated short Pendulum and Cartpole cases, and matched
 allocation profiles. No benchmarks in CI. No measured improvement
 claimed. Further selective arithmetic requires explicit approval of
 the changed failure semantics, so does not block strict-mode E3c.
+
+### E3c local qualification: direct accumulation and selective storage (2026-12-29)
+
+Maintainer archive ann-e3-evidence.tar.gz SHA-256
+2d24392e26fa329c5981510886176f668c8cfd7f46702758f1bdc3ba9ddec56e.
+Read nine Release manifests and their CSV/stderr outputs, 72 isolated
+case CSVs and the native profiling manifest, sample and event histories.
+All nine Release campaigns complete with 45 recorded process exit
+codes zero; the four profiling processes also completed successfully.
+Three repetitions each at OLD d63cb6abcdd4f4f2baac7d80cc2a0e7db66a0425,
+E2 92e560049bb92175a3b18ee6f377ced4ccf082e6 and
+E3 54140748c435c0c85250be990f59247a9e08d11d. Executable SHA-256:
+OLD f42b35e705bb6c0919532c7707e86181cf7c04f19c5b68c7b5ca41eefc2a06e0;
+E2 11bcc3ebbb5937817597a7620634fccd124abbaf35451f046094bbd7573a372b;
+E3 d631321f0eeb64bd4af905bdebe64cddbec9328acfcc96d8ed5043ff25197280.
+All nine manifests match hardware (M2 Ultra arm64, 24 cores, 64 GiB),
+Darwin 25.6.0, AppleClang 21 clang-2100.5.3.3, full Xcode toolchain,
+CMake 4.4.2, Unix Makefiles, Release -O3 -DNDEBUG, recorded CMake
+configuration, normalized ANN compile commands and direct submodule
+SHAs/paths. The Testing submodule descriptive ref differs (heads/main
+vs short SHA) but the actual pin is identical. 729 fixed-work rows,
+81 per repetition, identical case keys. Report medians of paired
+ratios, not ratios of separately aggregated median timings.
+
+| Operation | OLD/E2 | E2/E3 | OLD/E3 | Cases improving vs E2 |
+|---|---:|---:|---:|---:|
+| train_step | 1.44266 | 1.16897 | 1.72044 | 23/23 |
+| batch_vjp | 1.01447 | 1.17971 | 1.20325 | 23/23 |
+| infer_batch | 1.00841 | 1.00167 | 1.00571 | 15/23 |
+| infer_single | 0.99940 | 1.00017 | 0.99986 | 3/6 |
+| input_jacobian | 1.00549 | 0.99794 | 1.01666 | 3/6 |
+
+The case count uses the median of three paired ratios per case;
+it does not assert improvement in every individual repetition.
+
+Batch 64 training (median times ms, paired ratios):
+
+| Shape | OLD | E2 | E3 | E2/E3 | OLD/E3 |
+|---|---:|---:|---:|---:|---:|
+| pendulum | 0.306458 | 0.190709 | 0.167167 | 1.14083 | 1.90199 |
+| cartpole | 1.124625 | 0.792917 | 0.585083 | 1.34468 | 1.88981 |
+| manipulator | 4.228042 | 2.887458 | 2.432958 | 1.18486 | 1.73497 |
+| quadrotor | 7.834833 | 5.277625 | 4.521208 | 1.16897 | 1.72044 |
+| multidimensional | 32.219583 | 21.610416 | 18.217917 | 1.18622 | 1.76857 |
+| stress | 129.166333 | 89.353583 | 74.004667 | 1.20740 | 1.75098 |
+
+All nine validation lines within each epoch/target scenario are
+identical at printed precision, including initial/final losses and
+completed epochs/steps. This is not a bitwise cross-revision checkpoint
+comparison. Median times ms and matched ratios:
+
+| Scenario | OLD | E2 | E3 | E2/E3 | OLD/E3 |
+|---|---:|---:|---:|---:|---:|
+| pendulum B16, 5 epochs | 24.734209 | 16.787333 | 14.282541 | 1.17949 | 1.75303 |
+| cartpole B64, 5 epochs | 91.650458 | 64.625875 | 52.202042 | 1.25303 | 1.76318 |
+| quadrotor B64, 5 epochs | 631.763083 | 437.161000 | 376.208875 | 1.16202 | 1.68277 |
+| pendulum B64, target .001 | 15.400167 | 10.260333 | 8.911750 | 1.15600 | 1.76023 |
+
+Target reached at 3 epochs and 48 steps, final loss
+0.00063896866008017852. Process-wide fixed-work peak RSS medians
+75.71875, 69.40625 and 69.75 MiB respectively. E3 is about 0.50%
+above E2 and 7.88% below OLD; the transient gradient traffic
+reduction need not reduce the process high-water mark by the same
+amount. Do not equate cumulative requested bytes with live memory.
+
+Isolated 20-warmup/51-sample repetitions, process medians ns:
+
+| Case | OLD trials | E2 trials | E3 trials | E2/E3 | OLD/E3 |
+|---|---|---|---|---:|---:|
+| pendulum B1 train_step | 14458,9083,9250 | 7584,7916,7667 | 7125,6959,7083 | 1.0825 | 1.3059 |
+| pendulum B1 infer_batch | 2834,1459,1541 | 1500,1541,1500 | 1459,1500,1459 | 1.0281 | 1.0562 |
+| pendulum B1 batch_vjp | 6583,3917,3917 | 3500,3584,3375 | 3000,3042,3042 | 1.1667 | 1.2876 |
+| cartpole B1 batch_vjp | 20125,13833,13833 | 13708,13584,14042 | 10292,10125,10083 | 1.3416 | 1.3719 |
+| cartpole B1 train_step | 45125,33708,34250 | 29000,29167,29375 | 25792,25750,25708 | 1.1327 | 1.3323 |
+| cartpole B16 train_step | 334500,296250,291375 | 211583,209375,208417 | 160792,159625,159667 | 1.3117 | 1.8559 |
+| cartpole B64 train_step | 1111791,1124959,1106875 | 774209,775792,787292 | 585125,583875,584791 | 1.3287 | 1.9001 |
+| cartpole B64 infer_batch | 324042,319083,323375 | 316208,319041,317833 | 319208,319208,317375 | 0.9995 | 1.0151 |
+
+Prior training/VJP anomalies did not recur in the isolated E3
+comparison. Cartpole B64 inference essentially unchanged. Isolated
+files have no individual executable manifests; attribution uses
+filenames and identified campaign builds. Keep controls in E12:
+in the full sweep the lowest E2/E3 median ratios include pendulum
+B1 input Jacobian 0.9155, cartpole B16 inference 0.9237, pendulum B1
+single inference 0.9447 and batch inference 0.9476. These do not
+establish a causal regression; nor do aggregate ratios prove
+absence of every regression. Repeat those controls during later
+inference/kernel qualification.
+
+Native allocation profiling, Quadrotor B64, three trials, zero warmups.
+E3 symbolized executable SHA-256
+e6b0ce20aac2189e994f7147b20018c6a0b31b18c911d42dec1e532660241c70.
+The profile manifest identifies the revision, direct pins, executable,
+cache and OS but not full compiler flags. Compare the newly parsed
+E3 histories with recorded E2 histories (not a simultaneous rerun).
+Count ALLOC lines and requested bytes excluding VM_ALLOC and FREE.
+
+| Operation | E2 ALLOC | E3 ALLOC | E2 requested bytes | E3 requested bytes |
+|---|---:|---:|---:|---:|
+| infer_batch | 661 | 661 | 1936808 | 1936808 |
+| batch_vjp | 862 | 670 | 56886056 | 2812712 |
+| train_step | 1291 | 907 | 64009928 | 9913832 |
+
+Exactly 192 fewer VJP allocations and 384 fewer training allocations,
+matching E3a/b structural predictions; byte traffic decreases by
+54073344 and 54096096 bytes respectively (95.06% and 84.51%).
+Inference allocation counts and requested bytes unchanged. No
+281632-byte ALLOC line in the E3 VJP or training history has
+reverse_trace or differentiate_validated on its stack. Other
+281632-byte allocations remain (8 in VJP and 29 in training,
+including setup and owning parameter-sized storage); do not claim
+all large allocations vanished. Process-wide event counts include
+setup and verification. Profiled timing is not Release evidence.
+
+CPU sample contains 506 main-thread observations outside the
+subsequent dispatch-queue group, largely in startup, and 3647
+observations in the main-thread dispatch-queue group. Within the
+latter, mutually exclusive branches of train_batch include 1935
+under forward_traced and 1583 under the subsequent differentiation
+call (reverse/reduction). Together 3518/3647, about 96.46% of
+that group, not of all samples or exact runtime. The finite_fma
+forward and reverse loops dominate the computational group; this
+supports E4 shared scalar matrix/vector primitives, with E5/E6
+optimized kernels and dispatch after that. No instruction-level
+cost, SIMD gain or external-runtime comparison inferred from
+sampling.
+
+All 18 available CI checks at E3b 5414074 passed, including
+sanitizers and Windows; no Format returned. E3 initial gate complete
+under the existing strict arithmetic contract; no selective arithmetic
+that would weaken overflow detection was introduced. E4 next.
+Maintain separate arithmetic rounding/checks and deterministic
+accumulation, verify primary literature before introducing new
+numerical methods and attribute at implementation sites. Final
+full-matrix, small-control and scalability qualification remains
+in E12. Evidence-only commit, no engine changes or CI benchmarks.
