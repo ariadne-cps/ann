@@ -428,3 +428,26 @@ Compare candidates to each host's scalar control, not across hosts.
 An unavailable candidate or invalid CSV fails the campaign; retain
 partial evidence. Use a fresh output directory for each run. No
 performance execution in CI. The engine is still scalar.
+
+### Scalar hardware FMA control (x86 E5e3a)
+
+On a supported GCC/Clang x86-64 build, `scalar-fma` is an explicit
+candidate for both `--reverse-kernel` and `--forward-group`.
+It uses scalar hardware FMA inside a guarded target-specific
+function, without a global ISA compiler flag. Compare baseline
+scalar, scalar-fma and avx-fma on the same host to distinguish
+hardware-FMA/library-call effects from packed SIMD effects.
+The row call includes the guard and target-call overhead.
+For forward group mode, `--forward-outputs 1..4` (default 4)
+selects output count; operation is affine_groupN, timings and
+iterations remain normalized per output row. Compare equal
+output counts. The default four-output CSV schema and existing
+comparison collector remain compatible; reverse mode retains
+the original affine_row control. For example:
+
+```sh
+./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --forward-group scalar-fma --forward-outputs 1 --width 16 --iterations 32768 --warmups 20 --samples 21
+./build-release/benchmarks/benchmark_dense_kernels --concurrency 0 --reverse-kernel scalar-fma --width 16 --iterations 32768 --warmups 20 --samples 21
+```
+
+These are experimental controls, not yet selected production kernels.

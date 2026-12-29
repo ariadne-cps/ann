@@ -373,6 +373,68 @@ inline bool avx_fma_available() {
 
 namespace Detail {
 
+/** @brief Checked hardware scalar FMA, without a libm call.
+ *  The scalar FMA intrinsic follows @cite IntelIntrinsicsGuide.
+ *  Only the low binary64 lane is used. Retain the intermediate
+ *  finiteness check and the original fused rounding semantics.
+ *  @pre AVX+FMA available at runtime.
+ */
+__attribute__((target("avx,fma"), always_inline))
+inline double finite_fma_hardware(double lhs, double rhs, double initial) {
+    const double value = _mm_cvtsd_f64(
+        _mm_fmadd_sd(_mm_set_sd(lhs), _mm_set_sd(rhs), _mm_set_sd(initial)));
+    if (!std::isfinite(value))
+        throw std::overflow_error("Non-finite neural arithmetic result");
+    return value;
+}
+
+/** @brief Scalar hardware-FMA control of the ordered affine rows.
+ *  Same dot-product order, bias initialization and finite checks as
+ *  affine_rows_scalar (@cite Lawson1977BasicLinearAlgebra,
+ *  @cite Dongarra1988ExtendedBLAS). Unlike the packed AVX candidate,
+ *  each output is computed independently with scalar FMA instructions.
+ *  This separates hardware FMA from explicit lane parallelism.
+ *  @pre AVX+FMA available at runtime and affine_rows_scalar preconditions.
+ */
+__attribute__((target("avx,fma"), noinline))
+inline void affine_rows_scalar_fma_impl(std::span<const double> weights,
+                                         std::span<const double> input,
+                                         std::span<const double> biases,
+                                         std::span<double> output) {
+    const auto width = input.size();
+    for (std::size_t row = 0; row < biases.size(); ++row) {
+        double sum = biases[row];
+        for (std::size_t i = 0; i < width; ++i)
+            sum = finite_fma_hardware(weights[row * width + i], input[i], sum);
+        output[row] = sum;
+    }
+}
+
+/** @brief Scalar hardware-FMA control of the checked reverse row.
+ *  The same rank-one/transposed matvec contributions
+ *  (@cite Dongarra1988ExtendedBLAS, @cite Rumelhart1986Backpropagation)
+ *  as reverse_row_scalar, with scalar hardware FMA
+ *  (@cite IntelIntrinsicsGuide). Keep each separately rounded
+ *  gradient product and check, followed by the original reduction
+ *  and adjoint FMA. No packed arithmetic is requested.
+ *  @pre AVX+FMA available at runtime and reverse_row_scalar preconditions.
+ */
+template<bool Accumulate>
+__attribute__((target("avx,fma"), noinline))
+inline void reverse_row_scalar_fma_impl(std::span<const double> weights,
+                                         std::span<const double> input, double delta,
+                                         std::span<double> gradient,
+                                         std::span<double> previous) {
+    for (std::size_t i = 0; i < weights.size(); ++i) {
+        const double derivative = finite_product(delta, input[i]);
+        if constexpr (Accumulate)
+            gradient[i] = finite_fma_hardware(1.0, derivative, gradient[i]);
+        else
+            gradient[i] = derivative;
+        previous[i] = finite_fma_hardware(weights[i], delta, previous[i]);
+    }
+}
+
 /** @brief Ordered absolute comparison of four binary64 lanes.
  *  See @cite IntelIntrinsicsGuide for the AVX comparison and mask
  *  intrinsics. Only the comparison mask is reduced.
@@ -462,6 +524,27 @@ inline void reverse_row_avx_fma_impl(std::span<const double> weights,
 
 } // namespace Detail
 
+/** @brief Explicit scalar hardware-FMA forward control, runtime guarded. */
+inline void affine_rows_scalar_fma(std::span<const double> weights,
+                                    std::span<const double> input,
+                                    std::span<const double> biases,
+                                    std::span<double> output) {
+    if (!avx_fma_available())
+        throw std::invalid_argument("x86 scalar hardware FMA unavailable on this CPU/OS");
+    Detail::affine_rows_scalar_fma_impl(weights, input, biases, output);
+}
+
+/** @brief Explicit scalar hardware-FMA reverse control, runtime guarded. */
+template<bool Accumulate>
+inline void reverse_row_scalar_fma(std::span<const double> weights,
+                                    std::span<const double> input, double delta,
+                                    std::span<double> gradient,
+                                    std::span<double> previous) {
+    if (!avx_fma_available())
+        throw std::invalid_argument("x86 scalar hardware FMA unavailable on this CPU/OS");
+    Detail::reverse_row_scalar_fma_impl<Accumulate>(weights, input, delta, gradient, previous);
+}
+
 /** @brief Explicit forward candidate, guarded before entering AVX code. */
 inline void affine_rows_avx_fma(std::span<const double> weights,
                                  std::span<const double> input,
@@ -491,6 +574,18 @@ inline void reverse_row_avx_fma(std::span<const double> weights,
 // Keep MSVC baseline builds free of translation-unit-wide /arch:AVX
 // requirements. A separately compiled MSVC candidate is a future increment.
 inline constexpr bool avx_fma_available() { return false; }
+
+/** @brief Reject explicit scalar hardware-FMA requests on unsupported builds. */
+inline void affine_rows_scalar_fma(std::span<const double>, std::span<const double>,
+                                    std::span<const double>, std::span<double>) {
+    throw std::invalid_argument("x86 scalar hardware FMA unavailable in this build");
+}
+
+template<bool Accumulate>
+inline void reverse_row_scalar_fma(std::span<const double>, std::span<const double>,
+                                    double, std::span<double>, std::span<double>) {
+    throw std::invalid_argument("x86 scalar hardware FMA unavailable in this build");
+}
 
 /** @brief Reject explicit forward requests when AVX+FMA is unavailable. */
 inline void affine_rows_avx_fma(std::span<const double>, std::span<const double>,

@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | E5a–d CI green; E5e1/e2 ARM and x86 local evidence reviewed; provisional selection recorded; E5e3 integration and qualification pending |
+| E5 | Portable and SIMD microkernels | E5e1/e2 local evidence recorded; E5e3a scalar hardware FMA control implemented; E5e3b dispatch and E5e3c qualification pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -2885,3 +2885,51 @@ All 18 returned CI checks at 681c0ef passed; Format not returned.
 This evidence-only commit recovers the interrupted prior publication.
 No engine change or CI performance measurement; E5 is not qualified
 until matched end-to-end evidence is reviewed.
+
+### E5e3a x86 scalar hardware-FMA control (2026-12-29)
+
+Based on the E5e2 disassembly evidence, add explicit scalar-fma
+forward and reverse candidates at the private DenseKernel boundary.
+Use scalar _mm_fmadd_sd (low binary64 lane) in the checked
+finite_fma_hardware helper, within GCC/Clang x86-64 target("avx,fma")
+functions. The existing AVX/FMA CPU/OS availability guard protects
+both candidates; target functions are out of line, with the scalar
+FMA helper inlined only within the target code. No global ISA flags,
+no external CPU backend, no fast-math. All other builds retain
+the existing scalar reference, and explicit unavailable requests
+are rejected. MSVC parity remains open.
+
+The new functions implement the same ordered affine and reverse
+row formulas as the scalar reference, with identical per-feature
+checks, separate rounded gradient product, optional original
+FMA(1, derivative, accumulator), and checked adjoint FMA. No new
+numerical method, horizontal sum or reassociation. Document the
+scalar intrinsic at its implementation site with existing Intel,
+BLAS and reverse AD references. Source requests scalar arithmetic;
+actual machine code and possible compiler transformations must
+still be inspected. Production kernels unchanged in this commit.
+
+Reuse the shared bitwise equivalence and failure suites, including
+signed zero, subnormals, separate product rounding, genuine fused
+residual, intermediate overflow, arbitrary widths and unavailable
+ISA rejection. Extend the existing benchmark modes with scalar-fma
+and add optional --forward-outputs 1..4, default 4, for output
+tails and single-output layers. Keep per-output normalization and
+the existing default affine_group4 and reverse CSV schema. Compare
+equal workloads: baseline scalar vs scalar-fma vs avx-fma. Reverse
+mode keeps its independent affine_row scalar control. The guarded
+target calls include dispatch/call overhead; source code alone
+does not establish the performance attribution.
+
+E5e3b: integrate provisional ARM and x86 paths at operation/layer
+boundaries with an explicit scalar reference control, keep all
+arithmetic semantics and qualify the actual selected paths.
+E5e3c: targeted scalar-FMA control comparison on x86 (including
+1..4 output counts and short/odd feature widths), generated-code
+inspection, and matched end-to-end comparisons on both hosts.
+Do not enable additional scalar-FMA shape thresholds on the basis
+of source code alone. No need to rerun the previous full candidate
+sweeps. No measurements in CI. Parent 7c3a00e had 14 successful
+and four pending Windows checks at inspection, no known failures,
+Format not returned. New CI pending; no local performance or
+compiled instruction claim.
