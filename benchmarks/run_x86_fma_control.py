@@ -9,7 +9,6 @@ import json
 import math
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -23,6 +22,21 @@ VARIANTS = ("scalar", "scalar-fma", "avx-fma")
 
 def timestamp():
     return datetime.now(timezone.utc).isoformat()
+
+
+def read_cmake_cache(path):
+    """Parse CMakeCache entries without interpreting type names as escapes."""
+    entries = {}
+    for line in path.read_text().splitlines():
+        if not line or line.startswith(("#", "//")):
+            continue
+        declaration, separator, value = line.partition("=")
+        if not separator:
+            continue
+        key, type_separator, _cache_type = declaration.partition(":")
+        if type_separator and key:
+            entries[key] = value
+    return entries
 
 
 def verify_csv(path, mode, width, outputs, iterations, warmups, samples):
@@ -76,7 +90,7 @@ def main():
     compilation = build / "compile_commands.json"
     if not all(path.is_file() for path in (exe, cache, compilation)):
         parser.error("build benchmark_dense_kernels in Release with compile_commands.json")
-    entries = dict(re.findall(r"^([^#/:\\n][^:\\n]*):[^=\\n]*=(.*)$", cache.read_text(), re.M))
+    entries = read_cmake_cache(cache)
     if entries.get("CMAKE_BUILD_TYPE") != "Release":
         parser.error("a single-configuration Release build is required")
     if Path(entries.get("CMAKE_HOME_DIRECTORY", "")).resolve() != root:
