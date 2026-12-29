@@ -1234,7 +1234,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E1 | Reuse forward trace during training | Implemented; 18 available CI checks passed and paired local benchmark reviewed; small-batch anomaly tracked in E2/E12 qualification |
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
-| E4 | Shared native matrix/vector primitives | E4a CI green; E4b scalar row benchmark and evidence collection implemented; local scalar baseline and matched E3/E4 qualification pending |
+| E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Planned |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
@@ -2367,3 +2367,120 @@ runs. E3 implementation is identical to evidence-only parent 4ea845a
 for runtime code. Review fixed-work, epoch convergence, control cases
 and any scalar abstraction overhead before E5. Keep E4b microbenchmark
 unchanged for subsequent scalar/SIMD comparisons where feasible.
+
+### E4c local scalar baseline and abstraction qualification (2026-12-29)
+
+Maintainer archive ann-e4-evidence.tar.gz SHA-256
+a93d7268a7cdc6ffce5318a84be07dbade5ee1baa5fe00039ff3d6c9fd91a097.
+Read all six manifests and timing/diagnostic CSV records, including
+three dense-kernel sweeps. Six campaigns complete, all 33 recorded
+process exit codes zero. Three trials per revision:
+E3 54140748c435c0c85250be990f59247a9e08d11d, engine SHA-256
+d631321f0eeb64bd4af905bdebe64cddbec9328acfcc96d8ed5043ff25197280;
+E4 cc1517a18e6abc17479906ee3e7356792b125d70, engine SHA-256
+315f47df4ecfcb7d0301fb03519bed3f2ca7beae9c57c57269bb7b505b2843b1,
+dense-kernel executable SHA-256
+d3cf28900d6a62a0f1b02786cbddc99b6fa2ba3c5613761830ff9f29fe24af11.
+Recorded hardware and compiler identical: M2 Ultra arm64, 24 cores,
+64 GiB, Darwin 25.6.0, AppleClang 21 clang-2100.5.3.3, full Xcode
+toolchain, CMake 4.4.2, Unix Makefiles, Release -O3 -DNDEBUG.
+Identical recorded CMake configuration, direct submodule SHA/path
+pairs, and normalized common ANN compile commands (exclude the
+new kernel benchmark translation unit). 486 fixed-work rows,
+81 per process with identical case keys. Report medians of paired
+E3/E4 ratios; values above one favor E4.
+
+| Operation | Median paired E3/E4 | Cases with median above 1 |
+|---|---:|---:|
+| train_step | 0.998444 | 11/23 |
+| batch_vjp | 0.995882 | 11/23 |
+| infer_batch | 0.999115 | 11/23 |
+| infer_single | 0.996335 | 1/6 |
+| input_jacobian | 1.002566 | 4/6 |
+
+Batch 64 training (median times ms, paired ratios):
+
+| Shape | E3 | E4 | E3/E4 |
+|---|---:|---:|---:|
+| pendulum | 0.164875 | 0.165583 | 1.002604 |
+| cartpole | 0.624208 | 0.622834 | 1.004348 |
+| manipulator | 2.440542 | 2.424084 | 1.005241 |
+| quadrotor | 4.524209 | 4.552542 | 1.003258 |
+| multidimensional | 18.250417 | 18.290792 | 0.994786 |
+| stress | 73.611125 | 74.577458 | 0.987043 |
+
+No evidence of systematic engine abstraction overhead in aggregate.
+Do not equate this with proof that every case is unchanged. The
+first E4 trial has substantially slower small workloads (Pendulum
+B64 train_step paired ratios 0.5001, 1.0403, 1.0026); Cartpole B1
+VJP median ratio 0.9033, B16 VJP 0.9178, B16 training 0.9286,
+B16 inference 0.9533. Cause not established; retain these controls
+with prior short inference/Jacobian cases in E5/E12 and repeat
+isolated if needed. No arbitrary threshold or deletion of outliers.
+
+| Scenario | E3 median ms | E4 median ms | E3/E4 |
+|---|---:|---:|---:|
+| pendulum B16, 5 epochs | 14.233208 | 14.308791 | 0.994718 |
+| cartpole B64, 5 epochs | 49.376292 | 49.769125 | 0.992107 |
+| quadrotor B64, 5 epochs | 375.769125 | 374.580125 | 1.003174 |
+| pendulum B64, target .001 | 8.807875 | 8.848292 | 0.995432 |
+
+All six validation lines per scenario identical at printed precision.
+Target reached at 3 epochs/48 steps, final loss
+0.00063896866008017852. No cross-revision bitwise checkpoint claim.
+Fixed-work peak RSS medians 71.890625 and 75.4375 MiB respectively;
+about +4.93%, process-wide measure, not isolated kernel storage.
+No new allocation profiling, since E4 does not redesign ownership.
+
+Scalar hot-row baseline: 171 rows, 19 widths x 3 operations x 3
+process launches, each with 4096 calls per round, 3 warmups,
+11 measured samples and one worker. Median of the three process
+medians, in ns per row call (not per element):
+
+| Width | affine_row | reverse_write | reverse_accumulate |
+|---:|---:|---:|---:|
+| 1 | 3.581 | 3.601 | 3.571 |
+| 2 | 3.683 | 4.069 | 4.171 |
+| 3 | 3.571 | 4.323 | 4.354 |
+| 4 | 3.581 | 4.486 | 4.445 |
+| 7 | 3.652 | 5.483 | 6.999 |
+| 8 | 4.211 | 5.788 | 7.538 |
+| 12 | 5.890 | 8.331 | 11.271 |
+| 16 | 8.118 | 10.905 | 14.771 |
+| 31 | 18.229 | 20.559 | 27.415 |
+| 32 | 18.911 | 21.189 | 28.270 |
+| 63 | 44.871 | 41.087 | 54.799 |
+| 64 | 45.807 | 46.214 | 64.433 |
+| 127 | 116.241 | 90.251 | 117.696 |
+| 128 | 113.973 | 89.264 | 116.516 |
+| 255 | 261.953 | 171.967 | 227.783 |
+| 256 | 263.173 | 173.401 | 229.421 |
+| 511 | 559.316 | 337.321 | 443.441 |
+| 512 | 556.631 | 337.809 | 444.489 |
+| 1024 | 1139.415 | 674.062 | 890.910 |
+
+Within-process relative MAD median 0.2245% (max 10.2762%), but
+between-process (max/min-1) median 36.6772%, maximum 359.8889%.
+Example width 8 affine medians 14.25, 4.21, 3.98 ns; width 128
+reverse_write 89.25, 89.26, 89.26 ns. Short-row first-launch
+instability is not captured by within-process MAD. Do not select
+the fastest launch as the baseline or attribute it to a particular
+core, clock or temperature without further evidence. E5 must run
+fresh scalar/optimized paired trials, add targeted isolated short
+widths, control warmup/launch order and report between-launch
+dispersion. The scalar table is an initial reference, not a
+guaranteed performance floor. Inspect generated code in E5 to
+check contraction, optimization barriers and vectorization; no
+such inspection supplied in E4. Do not claim instruction costs
+or general matrix throughput from this hot-row benchmark.
+
+All 18 available CI checks at cc1517a passed, Format not returned.
+E4 initial gate complete; proceed to E5, preserving scalar fallback,
+strict checked arithmetic, separate rounding of gradient products,
+per-parameter sample order and per-adjoint output order. Begin
+with independent reverse feature lanes; do not reassociate forward
+dot products. Retain the checked scalar oracle and qualify odd
+widths, exceptional operands and tail handling. No additional
+local measurement required before implementing E5, but matched
+remeasurement is required before qualifying E5. Evidence-only
+commit; no engine change, no CI performance execution.
