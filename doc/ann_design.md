@@ -4563,3 +4563,94 @@ Maintainer-only Release commands (from clean repo root):
 Use fresh output directories and separate M3/Xeon archives.
 The collector records source and build identity, hardware and
 energy conditions. CI is functional qualification only.
+
+
+### E6c3c focused dispatch evidence (2026-12-31)
+
+Measured parent `b68bcfbbd6beef04edef607f0bf0461b468d9c7a`: all 18 returned CI checks successful.
+Both maintainer archives are complete (776 distinct successful processes
+each, eight preflight and 768 measured, 48 cases and 192 matched
+four-mode blocks per host). Independently checked CSV/manifest agreement,
+parameter counts, seed 42, one worker, sample/warmup counts, finite
+timing summaries, balanced process orders, RSS, path/panel markers,
+and SIMD availability and expected panel on every candidate run.
+Successful benchmark exits include the implemented bitwise E5 oracles
+(inference, loss, parameters and optimizer moments). No excluded rounds.
+Both report the measured parent, matching five dependency SHAs,
+Release -O3 -DNDEBUG, and collector SHA-256
+`2fc51a78f3885190d4897e43d87da4616735428803ce642d284ca5dc3ba1e790`.
+Archive SHA-256:
+- M3: `fa90688a9ddd954d88a74fb538cf5377cba59f661b6e20cbbeeb85200acde4ed`.
+- Xeon: `0b298fddcff388696e7178532f63693cfa727b0947719c489e648ffda7d0272f`.
+
+Manifest-reported executable SHA-256:
+- M3: `1f4d7c2166a7aa7f2bb05c87f2dd146194ccd025391f2fc3145c62ddb642d463`.
+- Xeon: `298cf282abbab5423b20f5fa7831c9d99dd10fa19e3f65f5d4d5287902920885`.
+
+M3 Mac15,13, 24 GB, 4P+4E, integrated 10-core GPU, Metal 4,
+Apple clang 21, AC, battery 100%, Low Power Mode off, no reported
+thermal/performance warning at both endpoints. Xeon W-2155,
+GCC 13.3, schedutil at both endpoints. CPU-only single-worker
+comparisons within each host. Neither fixed clocks nor constant
+thermal conditions are established; executable bytes and individual
+trial timings are absent, so hashes and timing distributions are
+manifest-reported, not independently reconstructed.
+
+Speedups are paired E5/candidate median-time ratios, summarized across
+rounds, not ratios of pooled times. Strict wins count ratios >1.
+
+| Host | Operation | Eligible median [min,max], wins | Fallback median [min,max], wins | Eligible explicit P16 median |
+|---|---|---|---|---|
+| M3 | Inference | 1.5605 [1.1440,1.9157], 52/52 | 1.0000 [0.9024,1.0717], 22/44 | 1.5446 |
+| M3 | Train step | 1.1528 [1.0046,1.2805], 52/52 | 1.0032 [0.9296,1.0780], 24/44 | 1.1516 |
+| Xeon | Inference | 1.2539 [1.0922,1.6400], 52/52 | 0.9991 [0.9634,1.0790], 20/44 | 1.2534 |
+| Xeon | Train step | 1.0635 [1.0033,1.1580], 52/52 | 1.0005 [0.9243,1.0595], 23/44 | 1.0649 |
+
+All 208 eligible candidate observations win. The eligible paired
+explicit-P16/candidate median ratios are 0.9957, 1.0008, 1.0010,
+1.0014 respectively: no material median dispatch penalty observed.
+Fallback is near parity in aggregate, not a proof of zero per-case
+overhead; retain all adverse rounds. Eligible median candidate-minus-E5
+process RSS is +80 KiB/+32 KiB on M3 (inference/training) and 0/0
+on Xeon; maximum observed increases 688/144 KiB and 160/172 KiB
+respectively. Process RSS is not a direct measurement of scratch
+or allocation count; E6d memory qualification remains required.
+
+The earlier isolated Xeon multidimensional B64 training regression
+did not recur. Four matched candidate ratios range 1.0693..1.1450
+(median 1.1148), explicit P16 1.0949..1.1337 (median 1.1173).
+E5 times vary from 11.94 to 15.26 ms in these four rounds.
+This supports the candidate; it neither explains nor invalidates
+the earlier losing round.
+
+Conservative fallback leaves additional opportunity. Below are
+case-level four-round medians for explicitly forced P16 versus E5
+(inference / training), not automatic dispatch:
+
+| Excluded geometry | B | M3 | Xeon |
+|---|---:|---|---|
+| shallow | 8 | 1.6052 / 1.1286 | 1.2913 / 1.0651 |
+| shallow | 64 | 1.8954 / 1.2689 | 1.4794 / 1.1473 |
+| narrow-boundary | 64 | 1.4925 / 1.1961 | 1.2159 / 1.0679 |
+| mixed-wide | 66 | 1.8158 / 1.2483 | 1.4103 / 1.1241 |
+| pendulum | 6 | 1.1881 / 1.0168 | 1.0415 / 1.0238 |
+| mixed-odd | 9 | 1.2424 / 1.0649 | 1.0817 / 1.0286 |
+
+Shallow B64 Xeon training has one losing forced-P16 round
+(0.8961); odd and small batches also exhibit some adverse rounds.
+Do not generalize from these points to all shallow networks,
+arbitrary narrow widths, odd batches or larger workspace. In
+particular the B66 result does not by itself establish the safety
+or profitability of removing the width/batch guard throughout its
+range. Record the extension opportunity separately from validation
+of the existing conservative candidate.
+
+Decision: E6c3b local evidence supports the current unchanged shared
+dispatch envelope on these two hosts; no narrowing is indicated.
+Proceed to production-dispatch integration with fixed E5 controls
+and E6d matched fixed-work, training epochs/time-to-target and
+memory qualification; do not claim E6d or a universal speedup yet.
+Consider a focused extension of the envelope (especially two-layer
+networks) separately, without duplicating kernels or making the
+current qualification depend on that extension. This evidence-only
+increment does not change public execution or numerical algorithms.
