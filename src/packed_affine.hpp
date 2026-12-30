@@ -134,6 +134,154 @@ inline void packed_affine_neon_impl(std::span<const double> packed,
 }
 #endif
 
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+__attribute__((target("avx,fma")))
+inline __m256d packed_pair_avx_mask(__m256d values) {
+    return _mm256_cmp_pd(_mm256_andnot_pd(_mm256_set1_pd(-0.0), values),
+                         _mm256_set1_pd(std::numeric_limits<double>::max()), _CMP_LE_OQ);
+}
+
+/** @brief Two samples and one or two independent output vectors.
+ *  Register blocking follows the microkernel decomposition in
+ *  @cite VanZee2015BLIS and @cite Goto2008AnatomyGEMM.
+ *  @cite IntelIntrinsicsGuide.
+ *  Combine integer/bit masks, not floating-point sums: every accumulator
+ *  must be finite before advancing to the next feature.
+ */
+template<bool TwoVectors>
+__attribute__((target("avx,fma")))
+inline void packed_pair_avx_tile(std::span<const double> packed,
+                                    std::span<const double> x0,
+                                    std::span<const double> x1,
+                                    std::span<const double> biases,
+                                    std::span<double> y0,
+                                    std::span<double> y1, std::size_t row) {
+    constexpr std::size_t lanes = 4u;
+    const auto rows = biases.size();
+    auto a00 = _mm256_loadu_pd(biases.data() + row);
+    auto a10 = a00;
+    __m256d a01 = a00, a11 = a00;
+    if constexpr (TwoVectors) {
+        a01 = _mm256_loadu_pd(biases.data() + row + lanes);
+        a11 = a01;
+    }
+    for (std::size_t k = 0; k < x0.size(); ++k) {
+        const auto w0 = _mm256_loadu_pd(packed.data() + k * rows + row);
+        const auto u0 = _mm256_set1_pd(x0[k]);
+        const auto u1 = _mm256_set1_pd(x1[k]);
+        a00 = _mm256_fmadd_pd(w0, u0, a00);
+        a10 = _mm256_fmadd_pd(w0, u1, a10);
+        auto mask = _mm256_and_pd(packed_pair_avx_mask(a00), packed_pair_avx_mask(a10));
+        if constexpr (TwoVectors) {
+            const auto w1 = _mm256_loadu_pd(packed.data() + k * rows + row + lanes);
+            a01 = _mm256_fmadd_pd(w1, u0, a01);
+            a11 = _mm256_fmadd_pd(w1, u1, a11);
+            mask = _mm256_and_pd(mask, _mm256_and_pd(packed_pair_avx_mask(a01),
+                                       packed_pair_avx_mask(a11)));
+        }
+        if (_mm256_movemask_pd(mask) != 15)
+            throw std::overflow_error("Non-finite neural arithmetic result");
+    }
+    _mm256_storeu_pd(y0.data() + row, a00);
+    _mm256_storeu_pd(y1.data() + row, a10);
+    if constexpr (TwoVectors) {
+        _mm256_storeu_pd(y0.data() + row + lanes, a01);
+        _mm256_storeu_pd(y1.data() + row + lanes, a11);
+    }
+}
+
+__attribute__((target("avx,fma"), noinline))
+inline void packed_pair_avx_impl(std::span<const double> packed,
+                                    std::span<const double> x0,
+                                    std::span<const double> x1,
+                                    std::span<const double> biases,
+                                    std::span<double> y0,
+                                    std::span<double> y1) {
+    constexpr std::size_t lanes = 4u;
+    std::size_t row = 0u;
+    for (; biases.size() - row >= 2u * lanes; row += 2u * lanes)
+        packed_pair_avx_tile<true>(packed, x0, x1, biases, y0, y1, row);
+    if (biases.size() - row >= lanes) {
+        packed_pair_avx_tile<false>(packed, x0, x1, biases, y0, y1, row);
+        row += lanes;
+    }
+    packed_affine_tail(packed, x0, biases, y0, row);
+    packed_affine_tail(packed, x1, biases, y1, row);
+}
+#endif
+
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(_MSC_VER)
+inline uint64x2_t packed_pair_neon_mask(float64x2_t values) {
+    return vcaleq_f64(values, vdupq_n_f64(std::numeric_limits<double>::max()));
+}
+
+/** @brief Two samples and one or two independent output vectors.
+ *  Register blocking follows the microkernel decomposition in
+ *  @cite VanZee2015BLIS and @cite Goto2008AnatomyGEMM.
+ *  @cite ArmNeonIntrinsicsReference.
+ *  Combine integer/bit masks, not floating-point sums: every accumulator
+ *  must be finite before advancing to the next feature.
+ */
+template<bool TwoVectors>
+inline void packed_pair_neon_tile(std::span<const double> packed,
+                                    std::span<const double> x0,
+                                    std::span<const double> x1,
+                                    std::span<const double> biases,
+                                    std::span<double> y0,
+                                    std::span<double> y1, std::size_t row) {
+    constexpr std::size_t lanes = 2u;
+    const auto rows = biases.size();
+    auto a00 = vld1q_f64(biases.data() + row);
+    auto a10 = a00;
+    float64x2_t a01 = a00, a11 = a00;
+    if constexpr (TwoVectors) {
+        a01 = vld1q_f64(biases.data() + row + lanes);
+        a11 = a01;
+    }
+    for (std::size_t k = 0; k < x0.size(); ++k) {
+        const auto w0 = vld1q_f64(packed.data() + k * rows + row);
+        const auto u0 = vdupq_n_f64(x0[k]);
+        const auto u1 = vdupq_n_f64(x1[k]);
+        a00 = vfmaq_f64(a00, w0, u0);
+        a10 = vfmaq_f64(a10, w0, u1);
+        auto mask = vandq_u64(packed_pair_neon_mask(a00), packed_pair_neon_mask(a10));
+        if constexpr (TwoVectors) {
+            const auto w1 = vld1q_f64(packed.data() + k * rows + row + lanes);
+            a01 = vfmaq_f64(a01, w1, u0);
+            a11 = vfmaq_f64(a11, w1, u1);
+            mask = vandq_u64(mask, vandq_u64(packed_pair_neon_mask(a01),
+                                       packed_pair_neon_mask(a11)));
+        }
+        if (vminvq_u32(vreinterpretq_u32_u64(mask)) == 0u)
+            throw std::overflow_error("Non-finite neural arithmetic result");
+    }
+    vst1q_f64(y0.data() + row, a00);
+    vst1q_f64(y1.data() + row, a10);
+    if constexpr (TwoVectors) {
+        vst1q_f64(y0.data() + row + lanes, a01);
+        vst1q_f64(y1.data() + row + lanes, a11);
+    }
+}
+
+inline void packed_pair_neon_impl(std::span<const double> packed,
+                                    std::span<const double> x0,
+                                    std::span<const double> x1,
+                                    std::span<const double> biases,
+                                    std::span<double> y0,
+                                    std::span<double> y1) {
+    constexpr std::size_t lanes = 2u;
+    std::size_t row = 0u;
+    for (; biases.size() - row >= 2u * lanes; row += 2u * lanes)
+        packed_pair_neon_tile<true>(packed, x0, x1, biases, y0, y1, row);
+    if (biases.size() - row >= lanes) {
+        packed_pair_neon_tile<false>(packed, x0, x1, biases, y0, y1, row);
+        row += lanes;
+    }
+    packed_affine_tail(packed, x0, biases, y0, row);
+    packed_affine_tail(packed, x1, biases, y1, row);
+}
+#endif
+
 } // namespace Detail
 
 /** @brief Portable packed oracle; four independent ordered accumulators.
@@ -179,6 +327,37 @@ inline void affine_panel_packed_candidate(std::span<const double> packed,
         affine_panel_packed_scalar(packed, input, biases, output);
 #else
     affine_panel_packed_scalar(packed, input, biases, output);
+#endif
+}
+
+/** @brief Register-blocked packed affine experiment for two samples.
+ *  Output spans must be disjoint from each other and all read-only spans;
+ *  both inputs have the same feature width. No allocation or extra packing.
+ *  Every output retains its own bias-first increasing-feature FMA sequence.
+ *  On exception the caller must discard both operation-local results.
+ */
+inline void affine_panel_packed_pair(std::span<const double> packed,
+                                     std::span<const double> x0,
+                                     std::span<const double> x1,
+                                     std::span<const double> biases,
+                                     std::span<double> y0,
+                                     std::span<double> y1) {
+    check_packed_affine_dimensions(packed, x0, biases, y0);
+    check_packed_affine_dimensions(packed, x1, biases, y1);
+    if (x0.size() != x1.size())
+        throw std::invalid_argument("Inconsistent packed affine pair input widths");
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(_MSC_VER)
+    Detail::packed_pair_neon_impl(packed, x0, x1, biases, y0, y1);
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+    if (avx_fma_available()) {
+        Detail::packed_pair_avx_impl(packed, x0, x1, biases, y0, y1);
+        return;
+    }
+    affine_panel_packed_scalar(packed, x0, biases, y0);
+    affine_panel_packed_scalar(packed, x1, biases, y1);
+#else
+    affine_panel_packed_scalar(packed, x0, biases, y0);
+    affine_panel_packed_scalar(packed, x1, biases, y1);
 #endif
 }
 

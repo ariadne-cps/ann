@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6a1/E6a2 functional CI 18/18 green; E6a3a M3 and Xeon baseline campaigns complete; register-blocked candidate E6a3b next; no production dispatch change |
+| E6 | Cache blocking, packing and shape dispatch | E6a3b two-sample register-blocked candidate and oracle tests implemented; functional CI pending; comparative benchmark adaptation next |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -3989,3 +3989,31 @@ including original E5 full-layer work, tails and actual disassembly.
 E6b remains gated on a justified candidate; E6c derives shape
 selection only after evidence. No GPU backend or threading change.
 No repeat of the unchanged E6a2 campaigns is required.
+
+
+### E6a3b1 two-sample register-blocked packed microtile (2026-12-30)
+
+Experimental private entry point `affine_panel_packed_pair` reuses the
+existing feature-major panel, without extra packing or allocation.
+NEON operates on two samples and four outputs, AVX/FMA on two samples
+and eight outputs, using four independent vector accumulators.
+A one-vector tile and scalar fringe handle remaining output rows;
+portable builds use the existing scalar packed oracle for both samples.
+The output spans are disjoint, with equal input widths. Each output
+retains bias initialization and increasing-feature FMA order.
+At each feature the finite masks of all active accumulators are ANDed
+before the reduction and exception branch. This is a bitwise mask
+operation, not a floating-point reduction or deferred validation.
+Register blocking follows the Goto/BLIS microkernel decomposition,
+with ANN-specific checked arithmetic. Existing candidates are retained
+for comparison, and production dispatch is unchanged.
+
+Tests cover bitwise comparison to scalar E5 for both samples, zero
+dimensions, signed zeros, subnormals, mixed magnitudes, full and partial
+tiles, output sentinels, dimension mismatch and intermediate overflow
+in every output position of either sample. No timing or code-generation
+claim is made before qualification. The next increment adapts the
+benchmark and collector to compare direct, original packed and
+register-blocked packed modes, including odd batch sizes and actual
+disassembly, and repairs Metal metadata capture. Existing E6a2
+archives are retained; no standalone repetition is required.

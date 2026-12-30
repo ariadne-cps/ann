@@ -627,6 +627,67 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
             Kernel::packed_affine_elements(std::numeric_limits<std::size_t>::max(), 2u));
     }
 
+    void test_packed_affine_pair() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        const double tiny = std::numeric_limits<double>::denorm_min();
+        const double eps = std::ldexp(1.0, -27);
+        const std::vector<double> data{0.0, -0.0, 1.0 + eps, -1.0,
+                                      tiny, -tiny, 1e100, -1e-100, 0.375};
+        for (std::size_t width: {0u, 1u, 2u, 7u, 31u, 127u}) {
+            for (std::size_t rows: {0u, 1u, 2u, 3u, 4u, 5u, 7u, 8u, 9u, 17u}) {
+                std::vector<double> weights(width * rows), biases(rows);
+                std::vector<double> input0(width), input1(width);
+                for (std::size_t i = 0; i < weights.size(); ++i)
+                    weights[i] = data[(i + 3u) % data.size()];
+                for (std::size_t i = 0; i < rows; ++i)
+                    biases[i] = data[(i + 1u) % data.size()];
+                for (std::size_t i = 0; i < width; ++i) {
+                    input0[i] = data[i % data.size()];
+                    input1[i] = data[(i + 4u) % data.size()];
+                }
+                std::vector<double> packed(width * rows);
+                Kernel::pack_affine_panel(weights, width, rows, 0u, rows, packed);
+                std::vector<double> y0(rows + 2u, -0.0), y1(rows + 2u, -0.0);
+                auto expected0 = y0, expected1 = y1;
+                Kernel::affine_rows_scalar(weights, input0, biases,
+                    std::span<double>(expected0).subspan(1u, rows));
+                Kernel::affine_rows_scalar(weights, input1, biases,
+                    std::span<double>(expected1).subspan(1u, rows));
+                Kernel::affine_panel_packed_pair(packed, input0, input1, biases,
+                    std::span<double>(y0).subspan(1u, rows),
+                    std::span<double>(y1).subspan(1u, rows));
+                for (std::size_t i = 0; i < y0.size(); ++i) {
+                    ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(y0[i]),
+                                                 std::bit_cast<std::uint64_t>(expected0[i]));
+                    ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(y1[i]),
+                                                 std::bit_cast<std::uint64_t>(expected1[i]));
+                }
+            }
+        }
+
+        // Cancellation after a nonfinite intermediate must not hide overflow.
+        // Move the bad weight through every vector lane and scalar fringe,
+        // and make either of the two samples fail independently.
+        constexpr std::size_t rows = 13u;
+        const std::vector<double> large{1e308, -1e308};
+        const std::vector<double> small{0.0, 0.0};
+        std::vector<double> biases(rows, 1e308), y0(rows), y1(rows);
+        std::vector<double> weights(2u * rows), packed(weights.size());
+        for (std::size_t bad = 0; bad < rows; ++bad) {
+            for (double& weight: weights) weight = 0.0;
+            weights[2u * bad] = weights[2u * bad + 1u] = 1.0;
+            Kernel::pack_affine_panel(weights, 2u, rows, 0u, rows, packed);
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                Kernel::affine_panel_packed_pair(packed, large, small, biases, y0, y1));
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                Kernel::affine_panel_packed_pair(packed, small, large, biases, y0, y1));
+        }
+        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+            Kernel::affine_panel_packed_pair(packed, large, {}, biases, y0, y1));
+        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+            Kernel::affine_panel_packed_pair(packed, small, small, biases, y0, {}));
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -741,6 +802,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_avx_fma_reverse_tile);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_independent_forward_accumulators);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_packed_affine_candidates);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_packed_affine_pair);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
