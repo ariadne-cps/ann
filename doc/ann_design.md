@@ -1235,8 +1235,8 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | ARM64 source-pinned library gate complete; Xeon E3/E5 engine campaign shows consistent gains (243/243 paired fixed-work cases). Inspector now distinguishes glibc-hwcaps candidates from the actually initialized ANN DSO; final x86 disassembly probe pending |
-| E6 | Cache blocking, packing and shape dispatch | Planned |
+| E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
+| E6 | Cache blocking, packing and shape dispatch | Architecture/design and literature review started; E6a packed affine-panel microbenchmark and strict-arithmetic candidate are next; no production dispatch change yet |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -3461,9 +3461,9 @@ until both architecture evidence gates close.
 
 ### E5e3g ARM64 source-pinned library provenance (2026-12-30)
 
-The maintainer archive \`ann-e5-arm64-provenance.tar.gz\` has SHA-256
-\`1734f6b07102d09c2d0f507c448e94cbb6924d634723102479bba3ffb784f245\`.
-Both manifests identify architecture \`arm64\`, Apple LLVM 21.0.0,
+The maintainer archive `ann-e5-arm64-provenance.tar.gz` has SHA-256
+`1734f6b07102d09c2d0f507c448e94cbb6924d634723102479bba3ffb784f245`.
+Both manifests identify architecture `arm64`, Apple LLVM 21.0.0,
 successful inference probes (return code zero), clean tracked source
 worktrees, and loaded libraries inside the corresponding selected
 build directories. The updated inspector's raw submodule-status checks
@@ -3472,33 +3472,33 @@ their superproject gitlinks (Benchmarking, Build, PythonCommon,
 Threading and Testing).
 
 E3 source HEAD is exactly
-\`54140748c435c0c85250be990f59247a9e08d11d\`; its loaded library is
-\`ann-e3/build-release/libariadne-ann.dylib\`, SHA-256
-\`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507\`.
+`54140748c435c0c85250be990f59247a9e08d11d`; its loaded library is
+`ann-e3/build-release/libariadne-ann.dylib`, SHA-256
+`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507`.
 Its disassembly SHA-256 is
-\`3f15c5b37fafed1c404250c09a02f16c948d0a42a2456103f375e25b1ed50f0b\`;
-there are no \`fmla.2d\`, \`fmul.2d\` or \`facge\` instructions.
+`3f15c5b37fafed1c404250c09a02f16c948d0a42a2456103f375e25b1ed50f0b`;
+there are no `fmla.2d`, `fmul.2d` or `facge` instructions.
 
 E5 source HEAD is exactly
-\`96f4437325d9847d84c4ae5b13b4105a52fe4383\`; its loaded library is
-\`build-release/libariadne-ann.dylib\`, SHA-256
-\`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4\`.
+`96f4437325d9847d84c4ae5b13b4105a52fe4383`; its loaded library is
+`build-release/libariadne-ann.dylib`, SHA-256
+`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4`.
 Its disassembly SHA-256 is
-\`c2f7fcc3662332e5409fb45fe74e85b4e1761ddbfd2bc1183a1752fb6ed48cbd\`;
-the disassembly contains four \`fmla.2d\`, two \`fmul.2d\` and seven
-\`facge\` instructions. Loader diagnostics independently resolve the
+`c2f7fcc3662332e5409fb45fe74e85b4e1761ddbfd2bc1183a1752fb6ed48cbd`;
+the disassembly contains four `fmla.2d`, two `fmul.2d` and seven
+`facge` instructions. Loader diagnostics independently resolve the
 E3 and E5 libraries to their respective build directories, not merely
-to the executable's linked \`@rpath\`.
+to the executable's linked `@rpath`.
 
 This closes the ARM64 source-identity and loaded-library instruction
 gate. The previous ARM64 end-to-end performance measurements remain
 valid because the E5 change under qualification only alters x86 reverse
 dispatch; do not repeat ARM timing. The 18/18 CI result on E5 source
-\`96f4437325d9847d84c4ae5b13b4105a52fe4383\` remains green.
+`96f4437325d9847d84c4ae5b13b4105a52fe4383` remains green.
 
 Only the Xeon gate remains: build and inspect E3 at
-\`54140748c435c0c85250be990f59247a9e08d11d\` and E5 at current main,
-then run three alternating paired \`run_engine_baseline.py --fixed-work\`
+`54140748c435c0c85250be990f59247a9e08d11d` and E5 at current main,
+then run three alternating paired `run_engine_baseline.py --fixed-work`
 campaigns on that host. Keep all six outputs and compare paired ratios
 within the Xeon. No performance execution in CI. E5 remains unqualified
 until this end-to-end comparison is reviewed; E6 remains blocked.
@@ -3506,22 +3506,22 @@ until this end-to-end comparison is reviewed; E6 remains blocked.
 
 ### E5e3h Xeon E3/E5 end-to-end results and inspector probe correction (2026-12-30)
 
-The maintainer archive \`ann-e5-xeon-final.tar.gz\` has SHA-256
-\`67242695b90e1f39b26529dd991bdfd1a896f7dbd5a9fce4069118e2baba00bd\`.
+The maintainer archive `ann-e5-xeon-final.tar.gz` has SHA-256
+`67242695b90e1f39b26529dd991bdfd1a896f7dbd5a9fce4069118e2baba00bd`.
 It contains six complete engine campaigns and both E3/E5 loader
 inspection output directories. The six campaign manifests identify
-E3 checkout \`54140748c435c0c85250be990f59247a9e08d11d\` and E5 checkout
-\`96f4437325d9847d84c4ae5b13b4105a52fe4383\`, all on x86-64 Linux,
+E3 checkout `54140748c435c0c85250be990f59247a9e08d11d` and E5 checkout
+`96f4437325d9847d84c4ae5b13b4105a52fe4383`, all on x86-64 Linux,
 Intel Xeon W-2155, GCC 13.3.0, CMake 3.28.3, Release
-\`-O3 -DNDEBUG\`, Unix Makefiles, no global CXX or linker ISA flags.
-All six manifests report \`campaign_complete=true\`; each of the five
+`-O3 -DNDEBUG`, Unix Makefiles, no global CXX or linker ISA flags.
+All six manifests report `campaign_complete=true`; each of the five
 runs (fixed-work, pendulum epochs, cartpole epochs, quadrotor epochs,
 pendulum time-to-target) completed with return code zero. E3 and E5
 use matching CMake configuration, compiler, host and submodule pins.
 The E3 benchmark executable SHA-256 is
-\`03758d82cae63b0de8019ba95b702b00d8f480187068ef61154cb7813fa0e1cd\`;
+`03758d82cae63b0de8019ba95b702b00d8f480187068ef61154cb7813fa0e1cd`;
 E5 is
-\`4e7cde6c9b688841de9a925f0d5e082b0ab46484c8088abc16dec0998c160ec0\`.
+`4e7cde6c9b688841de9a925f0d5e082b0ab46484c8088abc16dec0998c160ec0`.
 
 Each fixed-work CSV contains 81 rows, covering six network shapes,
 batch sizes 1,16,64,256 (stress through 64), inference, single
@@ -3560,14 +3560,14 @@ the width-4 dispatch threshold. Do not attribute the full speedup to
 that single dispatch change.
 
 The two x86 loader-inspection directories are incomplete. Their
-\`linked-libraries.txt\` and \`loader-diagnostics.txt\` show that E3 and
-E5 resolve and initialize \`libariadne-ann.so\` from their respective
-\`build-release\` directories, but both inference probes stopped with
-\`Invalid 'samples' argument value\`: the inspector passed one sample
-while \`benchmark_engine\` requires at least three. Consequently neither
+`linked-libraries.txt` and `loader-diagnostics.txt` show that E3 and
+E5 resolve and initialize `libariadne-ann.so` from their respective
+`build-release` directories, but both inference probes stopped with
+`Invalid 'samples' argument value`: the inspector passed one sample
+while `benchmark_engine` requires at least three. Consequently neither
 directory contains a successful probe stdout, manifest or ANN library
 disassembly. The inspector was corrected in commit
-\`48ff45c15ec887269386ac1a8210ee74df0472dc\` to use the minimum valid
+`48ff45c15ec887269386ac1a8210ee74df0472dc` to use the minimum valid
 three samples. That correction is undergoing CI; once green, rerun
 only the two inspector commands on the Xeon against the existing E3
 and E5 Release builds. No rebuild or timing campaign is needed if
@@ -3584,24 +3584,24 @@ x86 provenance check is reviewed.
 
 ### E5e3i distinguish glibc-hwcaps candidates from the loaded DSO (2026-12-30)
 
-The maintainer archive \`ann-e5-x86-provenance-final.tar.gz\` has SHA-256
-\`b1c4f6ac11419e85147f1517a7a6f6a52fed1858fc51ef74519882bf9c1f31d3\`.
+The maintainer archive `ann-e5-x86-provenance-final.tar.gz` has SHA-256
+`b1c4f6ac11419e85147f1517a7a6f6a52fed1858fc51ef74519882bf9c1f31d3`.
 Both E3 and E5 inference probes completed successfully with three
 samples. Their loader diagnostics list several glibc-hwcaps
-\`trying file=\` candidates (x86-64-v4, v3 and v2) before the ordinary
+`trying file=` candidates (x86-64-v4, v3 and v2) before the ordinary
 build-root path. Those are search candidates, not four loaded copies.
 
-The decisive glibc events are the \`calling init:\` lines:
+The decisive glibc events are the `calling init:` lines:
 - E3 actually initialized
-  \`../ann-e3/build-release/libariadne-ann.so\`.
+  `../ann-e3/build-release/libariadne-ann.so`.
 - E5 actually initialized
-  \`./build-release/libariadne-ann.so\`.
+  `./build-release/libariadne-ann.so`.
 
 Both resolve inside their respective selected build directories.
-The previous parser incorrectly treated every \`trying file=\` candidate
+The previous parser incorrectly treated every `trying file=` candidate
 as loaded and therefore rejected the valid single-library case. The
-inspector now uses only glibc's \`calling init:\` events on Linux; the
-macOS path continues to use \`DYLD_PRINT_LIBRARIES\`. The manifest
+inspector now uses only glibc's `calling init:` events on Linux; the
+macOS path continues to use `DYLD_PRINT_LIBRARIES`. The manifest
 records which loader event supplied the loaded-library identity.
 This preserves the exactly-one-library and build-directory checks
 without mistaking glibc-hwcaps search paths for mapped DSOs.
@@ -3613,9 +3613,178 @@ be rerun for E3 and E5 on the Xeon. Do not repeat any performance
 campaign or rebuild if the existing Release executables and libraries
 remain unchanged. After the new probe, require one actual initialized
 ANN library per checkout, source HEADs E3
-\`54140748c435c0c85250be990f59247a9e08d11d\` and E5 current main,
+`54140748c435c0c85250be990f59247a9e08d11d` and E5 current main,
 clean tracked worktrees and matching initialized submodule pins.
-E5's disassembly must contain \`vfmadd\`, \`vmulpd\` and \`vmovmskpd\`.
+E5's disassembly must contain `vfmadd`, `vmulpd` and `vmovmskpd`.
 The previous 243/243 fixed-work comparisons and ARM64 qualification
 remain valid. E5 remains unqualified until these two x86 manifests and
 disassemblies pass review; no benchmark execution in CI.
+
+
+### E5e3j final x86 loaded-library provenance and E5 qualification (2026-12-30)
+
+The final maintainer archives and independently recomputed SHA-256 values are:
+- ARM64 provenance: `ann-e5-arm64-provenance.tar.gz`,
+  `1734f6b07102d09c2d0f507c448e94cbb6924d634723102479bba3ffb784f245`.
+- Xeon end-to-end: `ann-e5-xeon-final.tar.gz`,
+  `67242695b90e1f39b26529dd991bdfd1a896f7dbd5a9fce4069118e2baba00bd`.
+- x86-64 provenance: `ann-e5-x86-provenance-final4.tar.gz`,
+  `7c212ae0d2d85bdb250505c78d7a6362760f923eecf93ac1d5596d8ce9bd7ee8`.
+
+The x86 E3 manifest identifies source HEAD
+`54140748c435c0c85250be990f59247a9e08d11d`, a clean tracked
+worktree, matching initialized submodule pins, x86-64 Linux, Xeon
+W-2155, GCC 13.3.0, CMake 3.28.3 and Release. Its actual initialized
+library is `ann-e3/build-release/libariadne-ann.so`, SHA-256
+`e7c005f90c37fff4c839c65bdeff92673a761bee7761b55ce99aac752e98cf99`.
+Disassembly SHA-256:
+`5927c71703819341997a3fcf758e930b4138b65595d36218437aac650ee6e3c3`.
+The E3 library contains none of the checked AVX/FMA instructions.
+
+The x86 E5 manifest identifies source HEAD
+`01c92f34f18e6ba355d7a246ad7137a4b47afe06`, a clean tracked
+worktree, matching initialized submodule pins and the same host,
+compiler, CMake and Release configuration. Its actual initialized
+library is `build-release/libariadne-ann.so`, SHA-256
+`e93015943fb9803b028bd8f735cc281dcc829795521f4c2c8e735dd535d7b0eb`.
+Disassembly SHA-256:
+`6416ea2f5c47988ed8e083ecfdfaf6192106f18506e054f36b88a2e92b80399f`.
+The library contains 17 `vfmadd`, 2 `vmulpd` and 6 `vmovmskpd`
+instructions. The inspector records a single glibc `calling init:`
+event for each selected build-root library; glibc-hwcaps `trying file:`
+candidates are not misidentified as loaded DSOs. Both inference probes
+returned zero with the minimum valid three samples.
+
+The E5 end-to-end executable SHA-256 in all three Xeon E5 campaign
+manifests is `4e7cde6c9b688841de9a925f0d5e082b0ab46484c8088abc16dec0998c160ec0`,
+identical to the executable recorded by the x86 E5 provenance manifest.
+The E3 executable SHA-256 is
+`03758d82cae63b0de8019ba95b702b00d8f480187068ef61154cb7813fa0e1cd`.
+The E5 campaign source HEAD was `96f4437325d9847d84c4ae5b13b4105a52fe4383`;
+the only changes between that revision and inspector source
+`01c92f34f18e6ba355d7a246ad7137a4b47afe06` are README, design
+documentation and the inspector itself. No C++ runtime source changed.
+The identical E5 executable hash independently confirms that the
+measured engine binary is the same one whose loaded library was
+disassembled.
+
+The three paired fixed-work campaigns contain 243 matched observations;
+E5 wins all 243. Median E5/E3 ratios and reciprocal speedups are:
+- `infer_batch`: 0.288377, 3.47x (69 pairs).
+- `infer_single`: 0.252946, 3.95x (18 pairs).
+- `input_jacobian`: 0.337512, 2.96x (18 pairs).
+- `batch_vjp`: 0.277216, 3.61x (69 pairs).
+- `train_step`: 0.336294, 2.97x (69 pairs).
+- All fixed-work rows: 0.302459, 3.31x (243 pairs).
+
+Per-trial aggregate median ratios are 0.298189, 0.295999 and 0.316057.
+The epoch/time-to-target comparisons also favor E5 in all three paired
+trials: pendulum epochs 2.00x, cartpole epochs 3.07x, quadrotor epochs
+4.32x and pendulum time-to-target 2.57x. Corresponding validation
+records have identical loss, steps and epoch counts; all target-loss
+runs reached the requested target. These are end-to-end E3-to-E5 gains,
+not isolated attribution to the width-4 reverse dispatch.
+
+ARM64 provenance remains as recorded in E5e3g: E3 source
+`54140748c435c0c85250be990f59247a9e08d11d`, E5 source
+`96f4437325d9847d84c4ae5b13b4105a52fe4383`, clean worktrees and
+matching submodule gitlinks. E3 loaded library SHA-256
+`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507`
+has no expected NEON instructions. E5 loaded library SHA-256
+`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4`
+contains `fmla.2d`, `fmul.2d` and `facge`. The 96f443-to-01c92
+difference contains no C++ runtime source changes, so the ARM
+measurements and provenance qualify the same E5 implementation.
+
+All 18/18 CI checks for `01c92f34f18e6ba355d7a246ad7137a4b47afe06`
+completed successfully, including Ubuntu x86/ARM GCC and Clang,
+Windows x86/ARM MSVC, macOS ARM AppleClang, sanitizers and coverage.
+Codecov project and patch statuses are successful. Format was not
+returned as a check.
+
+This closes E5 functional CI, ARM64 and x86-64 loaded-library
+provenance/disassembly, targeted microkernel evidence and matched
+end-to-end performance qualification. E5 is qualified. Do not repeat
+these performance campaigns. Proceed to E6; no benchmark execution in CI.
+
+
+### E6 architecture and numerical contract (2026-12-30)
+
+E6 follows the qualified E5 native kernels. Its purpose is to improve
+reuse and cache locality for dense layers through bounded packing,
+cache blocking and measured shape dispatch; it is not a request to
+replace the ANN engine with general BLAS, an external CPU backend or
+runtime code generation. The CPU implementation remains native,
+portable C++20 with guarded NEON/AVX kernels. No global ISA flags,
+fast-math, reassociation, horizontal floating-point reduction or
+thread-count-dependent dispatch. Thread parallelism and deterministic
+parallel reductions remain E8 work.
+
+The current forward path stores canonical weights row-major as
+`W[outputs][inputs]` and processes one sample through each layer.
+`infer_batch` and the training prediction/trace path then repeat the
+same layer weights across samples. E6 should exploit this reuse while
+preserving each output's existing bias-first, increasing-feature
+sequence of checked FMAs. The first candidate is a packed affine
+output panel: pack a bounded block of independent output rows into
+`[input feature][output lane]` order, then update one accumulator
+per output lane while traversing input features strictly in increasing
+order. A packed microtile may use four output lanes on x86 AVX+FMA,
+two on AArch64 NEON, or a portable scalar fallback. The output-row
+panel size and cache budget are measured parameters, not assumed
+constants. Pack a panel once and reuse it across a batch tile where
+that amortizes packing; include packing cost in total timings.
+
+This layout changes only the order in which independent output rows
+are visited. It must not split a single dot product across K blocks
+and combine partial sums. Every output retains the exact scalar
+feature order, bias initialization, FMA rounding and per-feature
+finite check. Tails, odd dimensions, signed zero, subnormals and
+overflow remain covered. A different first failing diagnostic across
+independent output lanes is acceptable only if every nonfinite
+intermediate still throws and no partial operation result escapes.
+Parameter-gradient sample order and reverse output-row order remain
+unchanged; no reduction across sample lanes is allowed. The first
+production candidate is forward-only. Reverse packing/cache blocking
+is conditional on separate evidence and must preserve its existing
+per-parameter sample order and per-adjoint output order.
+
+E6a establishes a reproducible packed-panel microbenchmark and
+checked candidate without changing production dispatch:
+1. Compare E5 selected affine rows with pack-plus-compute and
+   already-packed compute, separately reporting packing, kernel and
+   total costs.
+2. Sweep representative ANN `(outputs, inputs, batch)` shapes,
+   including single-sample, short-control, odd/fringe and stress
+   cases. Sweep batch reuse counts; include both cache-resident and
+   larger panels. Retain all process launches and host-local pairing.
+3. Record packed scratch high-water size and ensure the temporary
+   panel is bounded by the chosen cache panel, not an unbounded
+   duplicate of all network weights.
+4. Add bitwise comparisons with the E5 scalar/selected oracle and
+   exceptional-value/overflow tests. Verify generated instructions
+   and finite-check code before claiming SIMD or packing benefit.
+
+E6b integrates layer/batch reuse into inference and the training
+forward/trace producer while retaining public APIs and the existing
+trace ownership model. E6c selects direct E5 GEMV versus packed-panel
+execution using measured shape and batch characteristics, with a
+direct fallback when packing cannot amortize. Thresholds must be
+derived from paired measurements on ARM64 and x86-64, not guessed
+or transferred between hosts. E6d performs matched local E3/E5/E6
+end-to-end qualification and memory/scratch analysis. Any reverse
+optimization is separately benchmarked and qualified before dispatch.
+
+The algorithmic references are Goto and van de Geijn's multilevel
+cache-blocked matrix multiplication (`@cite Goto2008AnatomyGEMM`),
+the BLIS microkernel decomposition and portability framework
+(`@cite VanZee2015BLIS`), and the fused-in packing study GEMMFIP
+(`@cite Xu2023GEMMFIP`). LIBXSMM is useful as a published reference
+for small-matrix kernel specialization (`@cite Heinecke2016LIBXSMM`),
+but no LIBXSMM dependency, JIT or external backend is adopted.
+Many-threaded BLIS decomposition (`@cite Smith2014ManyThreadedGEMM`)
+is relevant to later E8, not a reason to introduce threading in E6.
+These methods are references for ANN-specific adaptations, not
+claims of BLAS semantic equivalence or copied implementation code.
+Citations must also appear in Doxygen at each actual implementation
+site when the corresponding method is implemented.

@@ -503,69 +503,23 @@ No cross-host absolute timing comparison. Benchmark only locally,
 never in CI. Inspect the loaded ANN shared library, not just the
 benchmark driver, before declaring E5 qualified.
 
-### E5 architecture qualification status and next local gates
+### E5 qualification and E6 next steps
 
-The ARM64 source-pinned provenance gate is complete. The updated
-inspector confirms E3 source `54140748c435c0c85250be990f59247a9e08d11d`
-and E5 source `96f4437325d9847d84c4ae5b13b4105a52fe4383`, with clean
-tracked worktrees and matching initialized submodule gitlinks. It
-identifies the loaded E3/E5 libraries in their respective build
-directories; E3 has no expected NEON instructions and E5 contains
-`fmla.2d`, `fmul.2d` and `facge`. Do not repeat ARM timing or
-library inspection.
+E5 is qualified. The ARM64 and x86-64 E3/E5 loaded-library manifests
+identify the expected source revisions, clean worktrees and matching
+submodule pins. The E3 libraries contain no selected SIMD path; E5
+contains the expected NEON and AVX+FMA instructions. All 18 CI checks
+on E5 inspector source `01c92f34f18e6ba355d7a246ad7137a4b47afe06`
+passed.
 
-The targeted x86 width campaign (2,4,5,6,7) is complete. Current
-main selects scalar-FMA below width 4 and AVX+FMA from width 4.
-Only the Xeon end-to-end gate remains. Build E3 at the scalar
-reference SHA and E5 at current main, then inspect the actual loaded
-ANN libraries on the Xeon:
+The three Xeon end-to-end campaigns produced 243/243 fixed-work wins
+for E5, with a median E5/E3 speedup of 3.31x. Epoch and time-to-target
+workloads also favored E5. Do not repeat the ARM or Xeon performance
+campaigns.
 
-```sh
-git worktree add --detach ../ann-e3 54140748c435c0c85250be990f59247a9e08d11d
-for dir in ../ann-e3 .; do
-    cmake -S "$dir" -B "$dir/build-release" \
-        -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-    cmake --build "$dir/build-release" --parallel --target benchmark_engine
-done
-
-# Run these inspector commands on the Xeon only.
-python3 benchmarks/inspect_engine_libraries.py \
-    --source-dir ../ann-e3 --build-dir ../ann-e3/build-release \
-    --output ann-e3-library
-python3 benchmarks/inspect_engine_libraries.py \
-    --source-dir . --build-dir build-release --expect-simd \
-    --output ann-e5-library
-```
-
-The Xeon E3/E5 end-to-end campaign has now completed: all 243
-paired fixed-work observations favor E5, with a median E5/E3 ratio
-of 0.3025 (3.31x speedup); epoch and time-to-target workloads also
-favor E5. Do not repeat these timings. The latest x86 inspector run
-completed its inference probes but the parser counted glibc-hwcaps
-`trying file=` candidates as if they were all loaded DSOs. The updated
-parser now uses glibc's actual `calling init:` event. After this parser
-fix passes CI, rerun only the two inspector commands below against
-the existing Release builds.
-
-```sh
-for trial in 1 2 3; do
-    if [ "$trial" -eq 2 ]; then
-        variants="e5 e3"
-    else
-        variants="e3 e5"
-    fi
-    for variant in $variants; do
-        if [ "$variant" = e3 ]; then dir=../ann-e3; else dir=.; fi
-        python3 "$dir/benchmarks/run_engine_baseline.py" \
-            --build-dir "$dir/build-release" \
-            --output "ann-e5-engine-$variant-$trial" --fixed-work
-    done
-done
-```
-
-The inspector records source Git HEAD, tracked-worktree status and
-submodule pins; require E3 to match the scalar reference SHA and E5 to
-match the current main commit. Retain every engine run and compare
-paired ratios within each host only. The inspector is not a timing
-campaign. No performance execution belongs in CI. E6 remains blocked
-until both architecture E5 end-to-end gates are reviewed.
+E6 begins with a packed affine-panel candidate and isolated
+pack-plus-compute benchmark. It will preserve the per-output
+bias-first, increasing-feature checked-FMA sequence, use bounded
+scratch, and keep direct E5 kernels as fallback until host-local
+measurements justify shape dispatch. No external CPU backend, JIT,
+fast-math or threading is introduced in E6; threading remains E8.
