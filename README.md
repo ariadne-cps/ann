@@ -509,3 +509,41 @@ selector does not yet choose scalar-FMA for small output counts.
 No cross-host absolute timing comparison. Benchmark only locally,
 never in CI. Inspect the engine executable's actual disassembly as
 well as the microkernel executable before declaring E5 qualified.
+
+### Parallel ARM64 and x86-64 E5 continuation
+
+The ARM64 and x86-64 tracks proceed in parallel. The ARM dispatch is
+retained and its actual shared library must be identified and inspected;
+the earlier engine archive disassembled only the benchmark driver.
+Use the new inspector on both E3 and E5 builds. On M2 Ultra:
+
+```sh
+python3 benchmarks/inspect_engine_libraries.py \
+    --source-dir ../ann-e3 --build-dir ../ann-e3/build-release \
+    --output ann-e3-library-arm64
+python3 benchmarks/inspect_engine_libraries.py \
+    --source-dir . --build-dir build-release --expect-simd \
+    --output ann-e5-library-arm64
+tar -czf ann-e5-library-arm64.tar.gz ann-e3-library-arm64 ann-e5-library-arm64
+```
+
+On the x86-64 workstation, run the same commands with the corresponding
+E3/E5 source and build directories. The inspector performs one tiny
+inference solely to trigger the dynamic loader, records the actual
+loaded library path and SHA-256, captures loader diagnostics, and
+disassembles that exact library. It does not measure performance.
+
+The x86 production reverse selector now uses scalar hardware FMA below
+width 8 and packed AVX+FMA from width 8, provisionally based on the
+Xeon W-2155 evidence. Forward layers with one to three outputs use the
+scalar tail compiled in the guarded AVX+FMA target context; four or
+more use packed AVX+FMA. ARM selection is unchanged: NEON for ordinary
+forward/reverse layers, with the measured portable four-output forward
+path at input width >=127. The x86 threshold follow-up can be measured
+narrowly, without repeating the full campaign:
+
+```sh
+python3 benchmarks/run_x86_fma_control.py \
+    --build-dir build-release --widths 2,4,5,6,7 \
+    --output ann-e5-x86-fma-widths-2-7
+```

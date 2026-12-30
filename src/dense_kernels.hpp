@@ -545,6 +545,20 @@ inline void reverse_row_scalar_fma(std::span<const double> weights,
     Detail::reverse_row_scalar_fma_impl<Accumulate>(weights, input, delta, gradient, previous);
 }
 
+/** @brief Scalar-row forward path compiled in the guarded AVX+FMA target context.
+ *  For one to three outputs, affine_rows_avx_fma_impl skips its packed
+ *  four-row loop and executes the scalar tail. This preserves the
+ *  measured hardware-FMA code generation without claiming SIMD lanes.
+ */
+inline void affine_rows_scalar_target_fma(std::span<const double> weights,
+                                           std::span<const double> input,
+                                           std::span<const double> biases,
+                                           std::span<double> output) {
+    if (!avx_fma_available())
+        throw std::invalid_argument("x86 scalar target FMA unavailable on this CPU/OS");
+    Detail::affine_rows_avx_fma_impl(weights, input, biases, output);
+}
+
 /** @brief Explicit forward candidate, guarded before entering AVX code. */
 inline void affine_rows_avx_fma(std::span<const double> weights,
                                  std::span<const double> input,
@@ -587,6 +601,12 @@ inline void reverse_row_scalar_fma(std::span<const double>, std::span<const doub
     throw std::invalid_argument("x86 scalar hardware FMA unavailable in this build");
 }
 
+/** @brief Reject scalar target-FMA requests on unsupported builds. */
+inline void affine_rows_scalar_target_fma(std::span<const double>, std::span<const double>,
+                                           std::span<const double>, std::span<double>) {
+    throw std::invalid_argument("x86 scalar target FMA unavailable in this build");
+}
+
 /** @brief Reject explicit forward requests when AVX+FMA is unavailable. */
 inline void affine_rows_avx_fma(std::span<const double>, std::span<const double>,
                                  std::span<const double>, std::span<double>) {
@@ -607,8 +627,9 @@ inline void reverse_row_avx_fma(std::span<const double>, std::span<const double>
  *  ARM64: NEON for at least two outputs; for wide (>=127 feature)
  *  layers, use portable four-output groups followed by a NEON/scalar
  *  remainder. The crossover is a provisional M2 Ultra result.
- *  x86-64: AVX+FMA for at least four outputs when CPU and OS state
- *  support it. Other builds and shapes retain the scalar reference.
+ *  x86-64: AVX+FMA for four or more outputs; one to three outputs
+ *  use the measured scalar tail compiled in the guarded AVX+FMA target
+ *  context. Other builds retain the scalar reference.
  *  The selected implementation is chosen once per layer, not per
  *  feature or output. All candidates preserve each output's feature
  *  order and checked intermediate arithmetic.
@@ -636,7 +657,9 @@ inline void affine_rows_native(std::span<const double> weights,
         return;
     }
 #elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
-    if (output.size() >= 4u && avx_fma_available()) {
+    if (avx_fma_available() && !output.empty()) {
+        // The target function runs packed four-row groups when available;
+        // one to three rows take its measured scalar hardware-FMA tail.
         Detail::affine_rows_avx_fma_impl(weights, input, biases, output);
         return;
     }
@@ -652,8 +675,9 @@ using ReverseRowKernel = void (*)(std::span<const double>, std::span<const doubl
 /** @brief Select a checked reverse kernel once per layer.
  *
  *  ARM64 uses NEON for at least two input features. GCC/Clang x86-64
- *  uses AVX+FMA for at least four features when the CPU and OS support
- *  the required state. Other shapes/platforms retain scalar arithmetic.
+ *  uses scalar hardware FMA below width 8 and packed AVX+FMA from
+ *  width 8, after CPU and OS feature detection. The x86 crossover is
+ *  provisional to the measured Xeon W-2155.
  *  The x86 selector returns the target-specific implementation only
  *  after checking availability; callers must not cache the pointer
  *  beyond this operation. This avoids repeated feature detection for
@@ -666,8 +690,12 @@ inline ReverseRowKernel<Accumulate> select_reverse_row(std::size_t width) {
     if (width >= 2u)
         return &reverse_row_neon<Accumulate>;
 #elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
-    if (width >= 4u && avx_fma_available())
-        return &Detail::reverse_row_avx_fma_impl<Accumulate>;
+    if (avx_fma_available()) {
+        if (width >= 8u)
+            return &Detail::reverse_row_avx_fma_impl<Accumulate>;
+        if (width >= 1u)
+            return &Detail::reverse_row_scalar_fma_impl<Accumulate>;
+    }
 #endif
     return &reverse_row_scalar<Accumulate>;
 }

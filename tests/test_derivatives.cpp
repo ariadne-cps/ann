@@ -422,6 +422,7 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
         if (Kernel::avx_fma_available()) {
             check_affine_rows_candidate(Kernel::affine_rows_scalar_fma);
+            check_affine_rows_candidate(Kernel::affine_rows_scalar_target_fma);
             check_reverse_candidate_equivalence(Kernel::reverse_row_scalar_fma<false>,
                                                 Kernel::reverse_row_scalar_fma<true>);
             check_reverse_candidate_overflow(Kernel::reverse_row_scalar_fma<false>,
@@ -429,6 +430,8 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         } else {
             ARIADNE_TESTING_EXPECT_THROWS(
                 std::invalid_argument, Kernel::affine_rows_scalar_fma({}, {}, {}, {}));
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::invalid_argument, Kernel::affine_rows_scalar_target_fma({}, {}, {}, {}));
             ARIADNE_TESTING_EXPECT_THROWS(
                 std::invalid_argument, Kernel::reverse_row_scalar_fma<false>({}, {}, 0.0, {}, {}));
         }

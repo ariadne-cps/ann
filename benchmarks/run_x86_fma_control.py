@@ -95,9 +95,18 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--samples", type=int, default=11)
     parser.add_argument("--warmups", type=int, default=5)
+    parser.add_argument("--widths", default="1,3,8,16,31,64,127",
+                        help="Comma-separated feature widths (default: full E5e3c set)")
     args = parser.parse_args()
     if not 3 <= args.samples <= 51 or not 1 <= args.warmups <= 100:
         parser.error("samples must be 3..51 and warmups 1..100")
+    try:
+        widths = tuple(int(value) for value in args.widths.split(","))
+    except ValueError:
+        parser.error("--widths must be comma-separated integers")
+    if (not widths or len(set(widths)) != len(widths)
+            or any(width < 1 or width > 127 for width in widths)):
+        parser.error("--widths must contain unique widths in 1..127")
     if sys.platform not in ("linux", "darwin") or platform.machine().lower() not in ("x86_64", "amd64"):
         parser.error("native x86-64 Linux/macOS GCC or Clang is required")
 
@@ -168,7 +177,7 @@ def main():
                      if sys.platform == "darwin" else optional_capture(["lscpu"], root)),
         "variants": VARIANTS,
         "balanced_launch_orders": orders,
-        "feature_widths": WIDTHS,
+        "feature_widths": widths,
         "forward_output_counts": (1, 2, 3, 4),
         "samples": args.samples,
         "warmups": args.warmups,
@@ -247,11 +256,11 @@ def main():
         # Six permutations balance each candidate's launch position.
         # Alternate forward/reverse ordering and rotate feature widths.
         for trial, order in enumerate(orders, 1):
-            widths = WIDTHS[trial - 1:] + WIDTHS[:trial - 1]
+            rotated_widths = widths[(trial - 1) % len(widths):] + widths[:(trial - 1) % len(widths)]
             modes = ("forward-group", "reverse-kernel")
             if trial % 2 == 0:
                 modes = modes[::-1]
-            for width in widths:
+            for width in rotated_widths:
                 for mode in modes:
                     if mode == "forward-group":
                         for outputs in (1, 2, 3, 4):

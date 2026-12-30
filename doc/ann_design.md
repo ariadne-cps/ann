@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | E5e3a/b implemented; all 18 CI checks green including Windows MSVC; E5e3c1 x86 FMA-control collector and E5e3c2 engine qualification commands ready; local evidence pending |
+| E5 | Portable and SIMD microkernels | ARM64 track: NEON/portable dispatch integrated, end-to-end gains measured, shared-library verification pending; x86-64 track: scalar-FMA/AVX dispatch refined from FMA-control evidence, targeted widths and end-to-end requalification pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -3166,3 +3166,64 @@ Parent fee9193dc85834bffc29d76e160cd543df508999 had all 18 returned
 CI checks successful, Format not returned. This commit is documentation
 of maintainer-local evidence only; no engine code change and no claim
 that E5 is fully qualified.
+
+### E5e3d parallel ARM64 and x86-64 continuation (2026-12-30)
+
+The two architecture tracks remain concurrent; x86 FMA work does not
+suspend ARM. ARM64's current dispatch remains the measured E5 policy:
+NEON for ordinary forward groups of at least two outputs and reverse
+rows of at least two features; portable four-output forward groups
+for input width >=127, with NEON/scalar remainder. The M2 Ultra
+end-to-end timing campaign is positive (all fixed-work cases improve;
+training/inference/VJP/Jacobian gains recorded above). Its remaining
+E5 gate is evidence provenance: prior disassembly captured the
+benchmark driver rather than libariadne-ann.dylib. Add
+benchmarks/inspect_engine_libraries.py to run a one-sample inference
+solely to trigger the dynamic loader, record the actual loaded
+libariadne-ann path and SHA-256, capture loader/linker diagnostics,
+disassemble that exact library, and check expected NEON instructions.
+Run it independently for E3 and E5 on the M2 Ultra; no timing campaign
+repeat. Apply the same inspection on x86 after the dispatch update.
+This is ARM E5 qualification work in parallel with x86 dispatch work.
+
+For x86 GCC/Clang, use the completed E5e3c scalar-FMA evidence:
+reverse scalar hardware FMA for feature widths 1..7 and packed AVX+FMA
+from width 8, guarded once at the layer boundary. Width 2 and widths
+4..7 were not in the original targeted scalar-FMA campaign; keep the
+crossover provisional and add --widths to the collector so these five
+widths can be measured in a balanced targeted campaign, without
+repeating widths already measured. Forward output counts 1..3 use
+the already measured scalar tail of the AVX+FMA target implementation
+(the packed four-row loop is skipped); four or more outputs use the
+packed AVX+FMA loop. Expose the scalar-tail path under an explicit
+name and test it bitwise against the scalar oracle. The benchmark
+AVX+FMA output-count 1..3 mode exercises this same implementation.
+Do not mistake target-context scalar FMA for packed SIMD.
+
+Update select_reverse_row to choose scalar_fma below width 8 and AVX
+from width 8, only after AVX+FMA/OS availability. Update affine_rows_native
+to use the target-context scalar FMA path for 1..3 outputs and packed
+AVX for >=4 outputs. ARM source dispatch is intentionally unchanged
+in this increment. Both branches retain scalar fallback on unsupported
+toolchains, all finite checks and original arithmetic order. No
+global ISA flags or external CPU backend.
+
+Add bitwise equivalence coverage for the newly named scalar-target
+forward path and reuse existing native-dispatch reverse tests over
+widths 1,2,3,4,5,7,8 and wider. Add a standalone shared-library
+inspector for macOS/Linux to record the loaded library and its actual
+disassembly, not just benchmark_engine. The inspector performs one
+non-performance inference probe and optionally requires architecture
+SIMD instruction evidence. Keep it separate from benchmark manifests;
+future baseline archives should include library SHA where possible.
+
+After CI, the next local evidence is deliberately parallel:
+(1) M2 Ultra: inspect E3/E5 shared libraries; no repeated ARM timing
+campaign unless library provenance reveals a build mismatch.
+(2) x86 workstation: targeted widths 2,4,5,6,7; then matched E3/E5
+end-to-end engine campaign after the new x86 dispatch, including
+single-output/short networks, batch VJP, Jacobian and training.
+(3) inspect loaded ANN libraries and engine disassembly on both hosts.
+Do not start E6 until both architecture E5 end-to-end gates close.
+No benchmark execution in CI. The scalar-FMA dispatch and crossover
+remain provisional until the targeted and end-to-end evidence is reviewed.
