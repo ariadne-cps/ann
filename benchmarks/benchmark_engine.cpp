@@ -26,6 +26,7 @@
  *  @brief Fixed-work native CPU baseline for controller-shaped networks.
  */
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
@@ -43,6 +44,8 @@
 #include <vector>
 
 #include "ariadne-ann.hpp"
+#include "../src/batch_forward.hpp"
+#include "../src/training_forward.hpp"
 #include "ariadne-benchmarking.hpp"
 #include "threading/thread_manager.hpp"
 #include "threading/threading_command_line_interface.hpp"
@@ -50,6 +53,7 @@
 namespace {
 using namespace Ariadne;
 namespace Bench = Ariadne::Benchmarking;
+namespace Batch = Ariadne::NeuralCpu::Detail;
 
 // Process-wide high-water mark, not per-operation allocation accounting.
 void report_peak_memory() {
@@ -82,6 +86,8 @@ struct Options {
     std::uint64_t seed = 42u;
     std::string shape;
     std::string operation;
+    std::string forward_path;
+    unsigned panel_rows = 16u;
 };
 
 void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
@@ -116,8 +122,30 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                   << statistics.maximum << ',' << statistics.mad << ',' << statistics.p95
                   << ',' << statistics.count << ',' << runner.warmups() << ",1\n";
     };
+    const bool experimental = selection.forward_path == "direct" ||
+                              selection.forward_path == "packed-pair";
+    const auto path = selection.forward_path == "packed-pair"
+        ? Batch::BatchAffinePath::PackedPair : Batch::BatchAffinePath::Direct;
+    const auto equal_bits = [](const std::vector<double>& a, const std::vector<double>& b) {
+        if (a.size() != b.size())
+            return false;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            if (std::bit_cast<std::uint64_t>(a[i]) != std::bit_cast<std::uint64_t>(b[i]))
+                return false;
+        return true;
+    };
+    // Compute the E5 oracle once outside the measured trials, including
+    // for the explicit E5 control. The original CLI keeps its old behavior.
+    std::vector<std::vector<double>> reference_predictions;
+    if (!selection.forward_path.empty() && selection.operation == "infer_batch")
+        reference_predictions = execution.infer_batch(inputs);
     std::vector<std::vector<double>> result;
-    report("infer_batch", [&] { result = execution.infer_batch(inputs); Bench::keep_alive(result); },
+    report("infer_batch", [&] {
+               result = experimental
+                   ? Batch::infer_batch_with_path(initial, inputs, path, selection.panel_rows)
+                   : execution.infer_batch(inputs);
+               Bench::keep_alive(result);
+           },
            [] {}, [&] {
                if (result.size() != batch || result.front().size() != shape.outputs)
                    throw std::runtime_error("invalid inference result");
@@ -125,6 +153,13 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                    for (double value: row)
                        if (!std::isfinite(value))
                            throw std::runtime_error("nonfinite inference result");
+               if (!selection.forward_path.empty()) {
+                   if (result.size() != reference_predictions.size())
+                       throw std::runtime_error("E5 inference oracle row count mismatch");
+                   for (std::size_t n = 0; n < result.size(); ++n)
+                       if (!equal_bits(result[n], reference_predictions[n]))
+                           throw std::runtime_error("E5 inference oracle bit mismatch");
+               }
            });
     const auto check_vector = [](const std::vector<double>& values, std::size_t count) {
         if (values.size() != count)
@@ -158,12 +193,35 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         for (const auto& row: gradients.input_gradients)
             check_vector(row, shape.inputs);
     });
-    double loss = 0.0;
-    report("train_step", [&] { loss = trainer.train_batch(inputs, targets); Bench::keep_alive(loss); },
+    double loss = 0.0, reference_loss = 0.0;
+    // The oracle session is not retained during measured training.
+    std::vector<double> reference_parameters_step, reference_first, reference_second;
+    if (!selection.forward_path.empty() && selection.operation == "train_step") {
+        NeuralTrainingSession baseline(initial, options);
+        reference_loss = baseline.train_batch(inputs, targets);
+        const auto checkpoint = baseline.export_checkpoint();
+        reference_parameters_step = checkpoint.snapshot.values();
+        reference_first = checkpoint.first_moment;
+        reference_second = checkpoint.second_moment;
+    }
+    report("train_step", [&] {
+               loss = experimental
+                   ? Batch::TrainingAccess::train_batch(trainer, inputs, targets, path, selection.panel_rows)
+                   : trainer.train_batch(inputs, targets);
+               Bench::keep_alive(loss);
+           },
            [&] { trainer = NeuralTrainingSession(initial, options); },
            [&] {
                if (trainer.steps() != 1u || !std::isfinite(loss))
                    throw std::runtime_error("invalid training result");
+               if (!selection.forward_path.empty()) {
+                   const auto checkpoint = trainer.export_checkpoint();
+                   if (std::bit_cast<std::uint64_t>(loss) != std::bit_cast<std::uint64_t>(reference_loss) ||
+                       !equal_bits(checkpoint.snapshot.values(), reference_parameters_step) ||
+                       !equal_bits(checkpoint.first_moment, reference_first) ||
+                       !equal_bits(checkpoint.second_moment, reference_second))
+                       throw std::runtime_error("E5 training oracle bit mismatch");
+               }
            });
     if (selection.epochs != 0u && (selection.operation.empty() ||
                                    selection.operation == "train_epochs" ||
@@ -288,6 +346,22 @@ int main(int argc, const char* argv[]) {
                 return [&selection, name] { selection.operation = name; };
             }));
         parsers.append(make_valued_argument_parser(
+            "", "forward-path", "Explicit E6 experiment: e5, direct, packed-pair",
+            [&selection](const String& value) -> VoidFunction {
+                const std::string name(value);
+                if (name != "e5" && name != "direct" && name != "packed-pair")
+                    throw std::invalid_argument("unknown forward path");
+                return [&selection, name] { selection.forward_path = name; };
+            }));
+        parsers.append(make_valued_argument_parser(
+            "", "panel-rows", "Experimental packed panel row limit (1..4096)",
+            [&selection](const String& value) -> VoidFunction {
+                const auto n = Bench::parse_unsigned<unsigned>(value);
+                if (n == 0u || n > 4096u)
+                    throw std::invalid_argument("panel row limit out of range");
+                return [&selection, n] { selection.panel_rows = n; };
+            }));
+        parsers.append(make_valued_argument_parser(
             "", "epochs", "Optional fixed-epoch campaign (1..1000)",
             [&selection](const String& value) -> VoidFunction {
                 const auto n = Bench::parse_unsigned<unsigned>(value);
@@ -321,6 +395,12 @@ int main(int argc, const char* argv[]) {
             return 0;
         if (ThreadManager::instance().concurrency() != 0u)
             throw std::invalid_argument("Sequential baseline: use --concurrency 0");
+        if (!selection.forward_path.empty()) {
+            if (selection.operation != "infer_batch" && selection.operation != "train_step")
+                throw std::invalid_argument("explicit forward path requires infer_batch or train_step");
+            std::cerr << "forward_path," << selection.forward_path << '\n'
+                      << "panel_rows," << selection.panel_rows << '\n';
+        }
         if (selection.target_loss > 0.0 && selection.epochs == 0u)
             throw std::invalid_argument("target loss requires an epoch budget");
         if (!selection.operation.empty()) {

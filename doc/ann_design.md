@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6b2 CI 18/18 green; E6b3 experimental traced training and bitwise tests implemented; qualification pending; E6c dispatch and E6d local qualification next |
+| E6 | Cache blocking, packing and shape dispatch | E6b3 CI 18/18 green; E6c integrated crossover benchmark and local collector implemented, qualification pending; measured dispatch and E6d next |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -4316,3 +4316,49 @@ GPU training. No performance estimates from nominal TOPS alone.
 Local maintainer benchmarking only; CI remains functional qualification.
 These are roadmap decisions, not implementation claims, and do not
 interrupt the current E6 work.
+
+
+### E6c1 integrated engine crossover benchmark (2026-12-30)
+
+Parent `962878df97d302212f4d36534f18f943efd5598a`: all 18 returned CI checks successful.
+Before selecting production dispatch thresholds, measure the E5
+sample-major engine, E6 layer-major Direct and E6 PackedPair in the
+actual inference and training paths. The original benchmark_engine
+CLI and CSV format remain compatible; explicit --forward-path
+e5/direct/packed-pair and --panel-rows select an experimental path
+for infer_batch or train_step only. Each explicit experiment computes
+an independent E5 oracle outside timing and verifies predictions
+or loss, parameters and both moment buffers bitwise after each
+trial. Timing includes operation-local scratch and packing; training
+includes reverse and optimizer costs. The process peak RSS includes
+oracle/verification allocations and is not an isolated scratch
+measurement. Production dispatch remains E5.
+
+The local run_engine_crossover.py collector compares four modes:
+E5, layer-major Direct, PackedPair panel 16 and PackedPair panel 64.
+It uses the six existing controller/stress shapes, batches
+1/3/4/8/12/16/32/64/128/256 (stress capped at 64),
+inference and train_step: 116 cases, four balanced process orders,
+seven trials and two warmups per run, 1856 measured processes and
+eight preflight processes per host. Four additional rounds can be
+requested for noise investigation. Comparisons are paired within
+host, case and round. Record the Release build, SHA, dependency pins,
+executable and compilation hashes, actual GPU/CPU hardware and
+energy conditions using the existing collector utilities, all raw
+CSV/stderr and run status. No measurements in CI. The two panel
+sizes are selected from E6a3 evidence; this is a targeted integrated
+screen, not exhaustive shape or panel qualification. Do not infer
+a per-layer universal threshold directly from whole-network timings.
+Where necessary use focused boundary/mixed-layer measurements before
+enabling production dispatch. No repeat of E6a2/E6a3 campaigns.
+
+Local invocation after this increment is published and built:
+
+    cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --build build-release --target benchmark_engine --parallel
+    python3 benchmarks/run_engine_crossover.py --build-dir build-release --output e6c-crossover
+
+Use a fresh output directory and clean checkout on each host.
+Keep M3 and Xeon results separate; no cross-host speedup comparisons.
+The collector captures stdout and stderr separately. No production
+policy is chosen until the integrated measurements are reviewed.
