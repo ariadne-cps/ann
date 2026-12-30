@@ -422,7 +422,40 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
         if (Kernel::avx_fma_available()) {
             check_affine_rows_candidate(Kernel::affine_rows_scalar_fma);
-            check_affine_rows_candidate(Kernel::affine_rows_scalar_target_fma);
+            // Exercise the AVX-target scalar tail only with zero to three outputs.
+            const double tiny = std::numeric_limits<double>::denorm_min();
+            const std::vector<double> data{0.0, -0.0, 1.0 + std::ldexp(1.0, -27),
+                                           -1.0, tiny, -tiny, 0.375};
+            for (std::size_t width: {0u, 1u, 2u, 3u, 7u, 16u, 31u}) {
+                for (std::size_t rows: {0u, 1u, 2u, 3u}) {
+                    std::vector<double> weights(width * rows + 2u);
+                    std::vector<double> input(width + 2u);
+                    std::vector<double> biases(rows + 2u);
+                    for (std::size_t i = 0; i < weights.size(); ++i)
+                        weights[i] = data[(i + 2u) % data.size()];
+                    for (std::size_t i = 0; i < input.size(); ++i)
+                        input[i] = data[(i + 1u) % data.size()];
+                    for (std::size_t i = 0; i < biases.size(); ++i)
+                        biases[i] = data[(i + 3u) % data.size()];
+                    const auto w = std::span<const double>(weights).subspan(1u, width * rows);
+                    const auto x = std::span<const double>(input).subspan(1u, width);
+                    const auto b = std::span<const double>(biases).subspan(1u, rows);
+                    std::vector<double> expected(rows + 2u, -0.0);
+                    auto actual = expected;
+                    Kernel::affine_rows_scalar(w, x, b,
+                                               std::span<double>(expected).subspan(1u, rows));
+                    Kernel::affine_rows_scalar_target_fma(
+                        w, x, b, std::span<double>(actual).subspan(1u, rows));
+                    for (std::size_t i = 0; i < actual.size(); ++i)
+                        ARIADNE_TESTING_EXPECT_EQUAL(
+                            std::bit_cast<std::uint64_t>(actual[i]),
+                            std::bit_cast<std::uint64_t>(expected[i]));
+                }
+            }
+            std::vector<double> too_many_outputs(4u);
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::invalid_argument,
+                Kernel::affine_rows_scalar_target_fma({}, {}, {}, too_many_outputs));
             check_reverse_candidate_equivalence(Kernel::reverse_row_scalar_fma<false>,
                                                 Kernel::reverse_row_scalar_fma<true>);
             check_reverse_candidate_overflow(Kernel::reverse_row_scalar_fma<false>,
@@ -430,6 +463,8 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         } else {
             ARIADNE_TESTING_EXPECT_THROWS(
                 std::invalid_argument, Kernel::affine_rows_scalar_fma({}, {}, {}, {}));
+            ARIADNE_TESTING_EXPECT_THROWS(
+                std::invalid_argument, Kernel::affine_rows_scalar_target_fma({}, {}, {}, {}));
             ARIADNE_TESTING_EXPECT_THROWS(
                 std::invalid_argument, Kernel::affine_rows_scalar_target_fma({}, {}, {}, {}));
             ARIADNE_TESTING_EXPECT_THROWS(

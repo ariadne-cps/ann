@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | ARM64 track: NEON/portable dispatch integrated, end-to-end gains measured, shared-library verification pending; x86-64 track: scalar-FMA/AVX dispatch refined from FMA-control evidence, targeted widths and end-to-end requalification pending |
+| E5 | Portable and SIMD microkernels | ARM64 and x86 tracks active in parallel; scalar-target forward control now enforces 1–3 outputs and is bitwise-tested; ARM shared-library inspection and targeted x86 widths pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -3227,3 +3227,26 @@ single-output/short networks, batch VJP, Jacobian and training.
 Do not start E6 until both architecture E5 end-to-end gates close.
 No benchmark execution in CI. The scalar-FMA dispatch and crossover
 remain provisional until the targeted and end-to-end evidence is reviewed.
+
+
+### E5e3d2 enforce scalar-target forward contract (2026-12-30)
+
+The named affine_rows_scalar_target_fma wrapper delegates to the
+AVX-target affine implementation, whose packed loop runs for every
+complete group of four outputs. The wrapper is specifically the
+scalar-tail candidate and must enforce output.size() <=3, rather than
+silently benchmarking packed SIMD when called with four or more rows.
+Add the runtime precondition and replace the generic candidate test
+(which includes 4+ rows) with explicit bitwise comparisons against the
+scalar oracle for zero through three outputs, widths 0,1,2,3,7,16,31,
+offset spans, signed zeros and subnormals. Verify that four outputs
+are rejected and unsupported ISA still throws. No production dispatch
+change and no ARM source change. This corrects the candidate's stated
+contract before any production selection is made.
+
+At parent 611aea8128c6264cb2bcd6d1ffa8b81d4b8fb9c0 all 18 returned
+CI checks were successful; Format was not returned. New test/build
+qualification pending. The next local tasks remain parallel: M2 Ultra
+E3/E5 loaded shared-library inspection, and x86 targeted width campaign
+2,4,5,6,7. No full benchmark repetition and no E6 before both
+architecture end-to-end gates close.

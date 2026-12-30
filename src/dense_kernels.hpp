@@ -554,6 +554,8 @@ inline void affine_rows_scalar_target_fma(std::span<const double> weights,
                                            std::span<const double> input,
                                            std::span<const double> biases,
                                            std::span<double> output) {
+    if (output.size() > 3u)
+        throw std::invalid_argument("x86 scalar target FMA accepts at most three outputs");
     if (!avx_fma_available())
         throw std::invalid_argument("x86 scalar target FMA unavailable on this CPU/OS");
     Detail::affine_rows_avx_fma_impl(weights, input, biases, output);
