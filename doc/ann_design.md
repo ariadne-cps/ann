@@ -3250,3 +3250,39 @@ qualification pending. The next local tasks remain parallel: M2 Ultra
 E3/E5 loaded shared-library inspection, and x86 targeted width campaign
 2,4,5,6,7. No full benchmark repetition and no E6 before both
 architecture end-to-end gates close.
+
+
+### E5e3d3 CI baseline restored and parallel local gates (2026-12-30)
+
+All 18 checks for parent ad676a57e09d0a2467246407e29f4ffe8870985f
+completed successfully, including Ubuntu ARM/x86 GCC and Clang,
+macOS ARM AppleClang, Windows x86/ARM MSVC, sanitizers and coverage.
+Format was not returned as a check. This restores the functional
+baseline after the scalar-target forward contract test.
+
+Clarify actual production state to avoid prematurely treating the
+measured x86 candidate policy as integrated. Current x86 reverse
+selection remains scalar below width 4 and packed AVX+FMA from width 4.
+Current x86 forward selection remains scalar below four outputs and
+packed AVX+FMA for four or more. The proposed scalar hardware-FMA
+reverse below width 8 and scalar-target forward for one to three
+outputs are not yet production selections. First run the targeted
+missing x86 widths 2,4,5,6,7 using the existing collector's --widths
+option. Then integrate the evidence-backed x86 dispatch in a separate
+commit and perform matched E3/E5 engine qualification on the Xeon.
+
+In parallel, ARM work continues: inspect the actual loaded
+libariadne-ann shared libraries and disassemble them on the M2 Ultra
+using benchmarks/inspect_engine_libraries.py. The previous ARM
+end-to-end timing campaign remains valid; do not repeat it unless
+the library hashes reveal a build mismatch. This inspection is
+necessary because the prior archive disassembled benchmark_engine,
+not the dynamically linked ANN implementation.
+
+Use the current main checkout as E5 and create only the E3 reference
+worktree at 54140748c435c0c85250be990f59247a9e08d11d. Do not create
+or require an ann-e5 worktree. Both local gates proceed independently.
+Do not introduce a thread-count-dependent SIMD threshold: thread
+parallelism and per-row SIMD dispatch remain separate axes. E6 stays
+blocked until both ARM64 and x86-64 E5 end-to-end gates close.
+No benchmark execution in CI.

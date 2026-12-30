@@ -474,50 +474,49 @@ All launches are retained, including slow ones. Compare paired ratios
 within host, width, output count and operation. This campaign is
 complementary to, not a replacement for, the earlier full E5e2 sweep.
 
-For end-to-end dispatch qualification, use two clean worktrees at
-the E3 scalar reference and the current E5 revision. E3 runtime SHA
-54140748c435c0c85250be990f59247a9e08d11d; E5 runtime/dispatch
-revision at this plan update: a436be4ec2d6d69f0f28387d3ed666a32cc36884 (same engine code as d822fbad7d485e58490265d002bd9428d606201c, plus the collector).
-The E3 worktree intentionally has no dense-kernel benchmark target.
+For matched engine qualification, use the E3 scalar reference and
+the current E5 checkout. E3 runtime SHA:
+54140748c435c0c85250be990f59247a9e08d11d. Keep the current checkout
+as E5; do not create a second E5 worktree. From the ANN repository root:
 
 ```sh
 git worktree add --detach ../ann-e3 54140748c435c0c85250be990f59247a9e08d11d
-git worktree add --detach ../ann-e5 d822fbad7d485e58490265d002bd9428d606201c
 
-for dir in ../ann-e3 ../ann-e5; do
+for dir in ../ann-e3 .; do
     cmake -S "$dir" -B "$dir/build-release" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     cmake --build "$dir/build-release" --parallel --target benchmark_engine
 done
-
-for trial in 1 2 3; do
-    if [ "$trial" = 2 ]; then variants="ann-e5 ann-e3"; else variants="ann-e3 ann-e5"; fi
-    for variant in $variants; do
-        dir="../$variant"
-        python3 "$dir/benchmarks/run_engine_baseline.py" \
-            --build-dir "$dir/build-release" \
-            --output "ann-e5-engine-$variant-$trial" --fixed-work
-    done
-done
 ```
 
-Run the same procedure independently on M2 Ultra and the x86
-workstation, preserving separate archives and host-local baselines.
-The E5 executable uses the architecture dispatch qualified by E5e2.
-The x86 scalar-FMA control campaign is separate because the production
-selector does not yet choose scalar-FMA for small output counts.
+After an architecture's production dispatch has changed, run three
+alternating paired trials on that host. Use `../ann-e3` for E3 and
+`.` for the current E5 checkout, with distinct output directories.
+The current x86 production selector has not yet adopted the scalar-FMA
+crossover; the FMA-control result remains a measured candidate policy.
+Do not rerun engine timings until that dispatch increment is published.
 No cross-host absolute timing comparison. Benchmark only locally,
-never in CI. Inspect the engine executable's actual disassembly as
-well as the microkernel executable before declaring E5 qualified.
+never in CI. Inspect the loaded ANN shared library, not just the
+benchmark driver, before declaring E5 qualified.
 
 ### Parallel ARM64 and x86-64 E5 continuation
 
 The ARM64 and x86-64 tracks proceed in parallel. The ARM dispatch is
 retained and its actual shared library must be identified and inspected;
 the earlier engine archive disassembled only the benchmark driver.
-Use the new inspector on both E3 and E5 builds. On M2 Ultra:
+Use the new inspector on both E3 and E5 builds. If the E3 worktree
+does not exist, create it at the scalar reference SHA above. Build the
+engine in each worktree, then on M2 Ultra run:
 
 ```sh
+git worktree add --detach ../ann-e3 54140748c435c0c85250be990f59247a9e08d11d
+
+for dir in ../ann-e3 .; do
+    cmake -S "$dir" -B "$dir/build-release" \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --build "$dir/build-release" --parallel --target benchmark_engine
+done
+
 python3 benchmarks/inspect_engine_libraries.py \
     --source-dir ../ann-e3 --build-dir ../ann-e3/build-release \
     --output ann-e3-library-arm64
@@ -533,14 +532,17 @@ inference solely to trigger the dynamic loader, records the actual
 loaded library path and SHA-256, captures loader diagnostics, and
 disassembles that exact library. It does not measure performance.
 
-The x86 production reverse selector now uses scalar hardware FMA below
-width 8 and packed AVX+FMA from width 8, provisionally based on the
-Xeon W-2155 evidence. Forward layers with one to three outputs use the
-scalar tail compiled in the guarded AVX+FMA target context; four or
-more use packed AVX+FMA. ARM selection is unchanged: NEON for ordinary
-forward/reverse layers, with the measured portable four-output forward
-path at input width >=127. The x86 threshold follow-up can be measured
-narrowly, without repeating the full campaign:
+The x86 FMA-control results suggest a provisional reverse policy:
+scalar hardware FMA below width 8 and packed AVX+FMA from width 8.
+This policy is not yet selected in production. The current production
+reverse selector still uses the scalar reference below width 4 and
+packed AVX+FMA from width 4. Likewise, the named scalar-target forward
+candidate for one to three outputs is tested but not yet selected;
+the current production forward path uses scalar below four outputs
+and packed AVX+FMA from four outputs. ARM production selection remains
+NEON for ordinary forward/reverse layers, with the measured portable
+four-output forward path at input width >=127. The x86 threshold
+follow-up can be measured narrowly, without repeating the full campaign:
 
 ```sh
 python3 benchmarks/run_x86_fma_control.py \
