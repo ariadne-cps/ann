@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | x86 reverse crossover 4 integrated and targeted microbench archive independently validated; 18/18 CI checks green through inspector provenance fix. ARM source-pinned library probe and matched E3/E5 end-to-end qualification on both hosts remain open |
+| E5 | Portable and SIMD microkernels | x86 reverse crossover 4 integrated and targeted microbench archive independently validated; 18/18 CI checks green through inspector provenance fix. ARM source-pinned library inspection and Xeon E3/E5 end-to-end requalification remain open; previous ARM end-to-end timings remain valid |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -3359,26 +3359,26 @@ E6 before both architecture end-to-end gates close. No benchmarks in CI.
 
 The two user-supplied archives were inspected directly. Their SHA-256
 values match the recorded evidence:
-- \`ann-e5-x86-fma-widths-2-7.tar.gz\`:
-  \`6fcd77fe093cfde8509566bc4fdaabcb0c1d69010c9a2a6845974208e67698e3\`.
-- \`ann-e5-library-arm64.tar.gz\`:
-  \`34fbb882ae814e69ba69b9398b915365f722d6e2cef2999245eee4aefe8bfb8a\`.
+- `ann-e5-x86-fma-widths-2-7.tar.gz`:
+  `6fcd77fe093cfde8509566bc4fdaabcb0c1d69010c9a2a6845974208e67698e3`.
+- `ann-e5-library-arm64.tar.gz`:
+  `34fbb882ae814e69ba69b9398b915365f722d6e2cef2999245eee4aefe8bfb8a`.
 
 The x86 manifest confirms checkout
-\`6c7f497edede7edd9ee34214c8b96c3ad696871c\`, clean tracked source
+`6c7f497edede7edd9ee34214c8b96c3ad696871c`, clean tracked source
 (as enforced by the collector), submodule gitlinks/checkouts
-Benchmarking \`8dca1e7eb605a378852e574632c9e9b82641f582\`,
-Build \`5e6444ffb2db773a2f0a333b83936054a9aaec0f\`,
-PythonCommon \`f5ce8d588b4f10a705cf09c1540d4bd0faf097cc\`,
-Threading \`dbaf62b1956de605433bc392017bdf6a73942c65\`, and
-Testing \`26bef6a9499676fc041b26a0be39bb0b1f482df0\`.
-It used Release \`-O3 -DNDEBUG\`, GNU GCC 13.3.0,
+Benchmarking `8dca1e7eb605a378852e574632c9e9b82641f582`,
+Build `5e6444ffb2db773a2f0a333b83936054a9aaec0f`,
+PythonCommon `f5ce8d588b4f10a705cf09c1540d4bd0faf097cc`,
+Threading `dbaf62b1956de605433bc392017bdf6a73942c65`, and
+Testing `26bef6a9499676fc041b26a0be39bb0b1f482df0`.
+It used Release `-O3 -DNDEBUG`, GNU GCC 13.3.0,
 CMake 3.28.3, Unix Makefiles, no global CXX or linker ISA flags,
 Linux x86-64, Intel Xeon W-2155 (10 cores/20 threads).
 The benchmark executable SHA-256 is
-\`69fcb00689b330905c7057ef14b076ee7ccd6130fbf10ecb864d4316ae874bba\`;
+`69fcb00689b330905c7057ef14b076ee7ccd6130fbf10ecb864d4316ae874bba`;
 the exact disassembly SHA-256 is
-\`4ef96b9c130d5ad3c2cc2fc08194494cd865c0483bad2a839855918db65f7d03\`.
+`4ef96b9c130d5ad3c2cc2fc08194494cd865c0483bad2a839855918db65f7d03`.
 
 Archive integrity checks: all 459 manifest runs completed with return
 code zero (nine preflights and 450 measured processes). All 450
@@ -3393,21 +3393,21 @@ The raw CSV reproduces the crossover and forward ratios recorded in
 E5e3e; the results are not merely inferred from the previous summary.
 
 The ARM archive contains successful E3 and E5 loader probes. E3's
-loaded \`libariadne-ann.dylib\` SHA-256 is
-\`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507\`;
+loaded `libariadne-ann.dylib` SHA-256 is
+`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507`;
 the expected NEON instructions are absent. E5's loaded library SHA-256
-is \`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4\`;
-its disassembly contains \`fmla.2d\`, \`fmul.2d\` and \`facge\`.
+is `9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4`;
+its disassembly contains `fmla.2d`, `fmul.2d` and `facge`.
 Both probes returned zero and loaded the library from the selected
 build directory. These older manifests do not contain source Git HEAD
 or submodule provenance, so they cannot yet establish exact source
 identity for the two loaded libraries.
 
-Commit \`0003609f1ed063032c801fa3f84bd21daccece02\` fixes the inspector
+Commit `0003609f1ed063032c801fa3f84bd21daccece02` fixes the inspector
 to record source Git HEAD, tracked-worktree status and submodule
 status, while allowing an uninitialized submodule only when its
-superproject gitlink is present (leading \`-\`) and rejecting changed
-or conflicted initialized submodules (leading \`+\` or \`U\`).
+superproject gitlink is present (leading `-`) and rejecting changed
+or conflicted initialized submodules (leading `+` or `U`).
 All 18 available CI checks for this commit completed successfully,
 including Windows ARM Debug/Release, Windows x86 Debug/Release,
 macOS ARM Debug/Release/Coverage, Ubuntu ARM/x86 GCC/Clang,
@@ -3415,15 +3415,45 @@ ThreadSanitizer, AddressSanitizer/UBSan and coverage. Codecov project
 and patch statuses are successful. Format was not returned as a check.
 
 The E3 comparison revision
-\`54140748c435c0c85250be990f59247a9e08d11d\` exists in the repository
-history and is an ancestor of current main. Current E5 source is
-\`0003609f1ed063032c801fa3f84bd21daccece02\`. Remaining work is local:
-run the updated inspector for both E3/E5 builds on M2 Ultra and Xeon,
-then run three alternating paired \`run_engine_baseline.py --fixed-work\`
-campaigns on the Xeon. The fixed-work sweep covers the six benchmark
-shapes at batch sizes 1,16,64,256 (stress through 64), including
-inference, single inference and input Jacobian at batch 1, batch VJP
-and train step; the collector also runs three epoch workloads and
-pendulum time-to-target. Compare paired ratios only within a host.
-No benchmark execution in CI. E5 remains unqualified and E6 blocked
-until both architecture end-to-end gates close.
+`54140748c435c0c85250be990f59247a9e08d11d` exists in the repository
+history and is an ancestor of current main. At this journal entry the
+E5 source is `0003609f1ed063032c801fa3f84bd21daccece02`; the subsequent
+documentation-only commit is `b0ed84fd061f66c6918645ed0101da16067dd428`.
+The b0ed commit has all 18 CI checks successful, including Windows
+ARM Debug/Release, Windows x86 Debug/Release, macOS ARM Debug/Release/
+Coverage, Ubuntu ARM/x86 GCC/Clang, ThreadSanitizer, AddressSanitizer/
+UBSan and coverage. Codecov project and patch statuses are successful;
+Format was not returned.
+
+The archive contains 459 CSVs and 459 stderr files: nine preflight
+runs and 450 measured runs. The 450 measured CSVs contain 630 timing
+rows (360 forward and 270 reverse rows, the latter including the
+affine-row control plus reverse-write and reverse-accumulate). The
+nine preflight CSVs contribute 15 additional diagnostic rows (six
+forward and nine reverse); they are not part of the measured campaign.
+All 459 runs returned zero. The measured CSVs have the expected
+11 samples, five warmups and one worker. Independent recomputation
+from the paired raw CSV medians reproduces the recorded ratios:
+at width 2 scalar-FMA/AVX-FMA is 0.945 for reverse-write and 0.933
+for reverse-accumulate; AVX-FMA/scalar-FMA speedups at widths 4..7
+are respectively 1.299x/1.731x, 1.159x/1.498x, 1.308x/1.405x and
+1.218x/1.319x. Forward ratios and win counts also reproduce the
+E5e3e values.
+
+The previous M2 Ultra E3/E5 end-to-end timing campaign remains valid
+because this increment changes only x86 reverse dispatch. Do not
+repeat ARM timing. On M2 Ultra, run only the updated inspector for
+E3/E5 to record source Git HEAD, tracked-worktree status and
+submodule identity alongside the already-verified loaded-library
+hashes and NEON disassembly. On the Xeon, run the updated inspector
+for both E3/E5 and three alternating paired
+`run_engine_baseline.py --fixed-work` campaigns. The fixed-work
+sweep covers six benchmark shapes at batch sizes 1,16,64,256 (stress
+through 64), including inference, single inference and input Jacobian
+at batch 1, batch VJP and train step; the collector also runs three
+epoch workloads and pendulum time-to-target. Compare paired ratios
+only within the Xeon and retain all runs. No benchmark execution in CI.
+
+E5 remains unqualified until ARM source identity is confirmed and the
+new x86 E3/E5 end-to-end comparison is reviewed. E6 remains blocked
+until both architecture evidence gates close.

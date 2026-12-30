@@ -540,7 +540,8 @@ python3 benchmarks/inspect_engine_libraries.py \
     --output ann-e5-library
 ```
 
-Then run three alternating paired trials of the fixed-work, epoch and
+On the Xeon only (the earlier ARM64 end-to-end timings remain valid),
+run three alternating paired trials of the fixed-work, epoch and
 time-to-target engine workloads. Run from the E5 repository root:
 
 ```sh
