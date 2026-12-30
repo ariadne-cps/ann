@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6a3b2 CI 18/18 green; E6a3c matched M3/Xeon evidence qualifies register blocking for tested wide batched affine workloads; E6b integration next; production dispatch unchanged |
+| E6 | Cache blocking, packing and shape dispatch | E6a3 M3/Xeon evidence recorded and CI 18/18 green; E6b1 common layer-batch producer and panel workspace implemented, qualification pending; E6b2 inference and E6b3 training next |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -4162,3 +4162,35 @@ shapes, and avoid arbitrary host-independent thresholds. E6d still
 requires end-to-end fixed-work and training qualification, scratch
 analysis and matched local performance. No GPU backend or threading
 change; no claim of end-to-end speedup yet.
+
+
+### E6b1 shared layer-batch forward infrastructure (2026-12-30)
+
+Parent `cd02a0451aeb265d62f343025c907c4a91bca61c`: all 18 returned CI checks successful.
+Private `src/batch_forward.hpp` provides the common layer-batch
+producer and operation-local reusable panel workspace. The producer
+takes sample-row accessors for inputs, affine destinations and
+activated destinations, allowing untraced in-place activation or
+separate trace slices without copying data into an additional batch
+matrix. Existing activation arithmetic is supplied by the engine.
+Explicit Direct and PackedPair experimental paths preserve ordered
+checked FMA; the latter packs one bounded output panel at a time,
+reuses it across two-sample microtiles and handles an odd last sample
+with the original packed kernel. The workspace retains the largest
+requested logical panel size across layers, independent of sample
+count; actual vector capacity can exceed that logical size. It does
+not cache parameters between operations. The caller owns all result
+rows and discards them on failure. Dimension checks precede arithmetic.
+
+Tests exercise direct and packed-pair against scalar E5 bitwise,
+separate preactivation slices and in-place activation, zero/one/odd/even
+batch sizes, unequal layer widths and incomplete panels, reuse of
+one scratch workspace, invalid dimensions, zero panel limit and
+overflow in an odd last sample. No new public API or production
+dispatch change, and no benchmark execution in CI.
+
+E6b2 will wire the experimental producer into inference with
+operation-local hidden-layer batch storage. E6b3 will reuse it for
+training traces while retaining the sample-major gradient accumulation
+and reverse order. E5 remains the public default pending E6c/E6d.
+No claim of engine speedup is made from the isolated affine evidence.

@@ -26,6 +26,7 @@
  *  @brief Test input and parameter gradients.
  */
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -39,6 +40,7 @@
 #include "ariadne-testing.hpp"
 #include "../src/dense_kernels.hpp"
 #include "../src/packed_affine.hpp"
+#include "../src/batch_forward.hpp"
 
 using namespace Ariadne;
 
@@ -688,6 +690,82 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
             Kernel::affine_panel_packed_pair(packed, small, small, biases, y0, {}));
     }
 
+    void test_batch_forward_layer() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        using Rows = std::vector<std::vector<double>>;
+        Batch::ForwardPanelScratch scratch;
+        std::size_t retained = 0u;
+        // Decreasing and increasing layer dimensions reuse one workspace;
+        // the odd last panel and last sample must both be computed.
+        for (std::size_t width: {17u, 3u, 29u}) {
+            constexpr std::size_t rows = 19u;
+            const std::size_t panel = 8u;
+            std::vector<double> weights(width * rows), biases(rows);
+            for (std::size_t i = 0; i < weights.size(); ++i)
+                weights[i] = (static_cast<double>(i % 13u) - 6.0) / 8.0;
+            for (std::size_t i = 0; i < rows; ++i)
+                biases[i] = (static_cast<double>(i % 7u) - 3.0) / 4.0;
+            for (std::size_t samples: {0u, 1u, 3u, 4u}) {
+                Rows input(samples, std::vector<double>(width));
+                for (std::size_t n = 0; n < samples; ++n)
+                    for (std::size_t k = 0; k < width; ++k)
+                        input[n][k] = (static_cast<double>((k + 3u * n) % 11u) - 5.0) / 16.0;
+                Rows reference(samples, std::vector<double>(rows));
+                const auto activate = [](double x) { return std::tanh(x); };
+                for (std::size_t n = 0; n < samples; ++n)
+                    Kernel::affine_rows_scalar(weights, input[n], biases, reference[n]);
+                for (auto path: {Batch::BatchAffinePath::Direct,
+                                 Batch::BatchAffinePath::PackedPair}) {
+                    for (bool traced: {false, true}) {
+                        Rows output(samples, std::vector<double>(rows, -0.0));
+                        Rows pre(samples, std::vector<double>(rows, -0.0));
+                        Batch::forward_batch_layer(weights, biases, width, samples,
+                            [&](std::size_t n) { return std::span<const double>(input[n]); },
+                            [&](std::size_t n) { return std::span<double>(traced ? pre[n] : output[n]); },
+                            [&](std::size_t n) { return std::span<double>(output[n]); },
+                            activate, path, panel, scratch);
+                        if (path == Batch::BatchAffinePath::PackedPair && samples != 0u)
+                            retained = std::max(retained, width * panel);
+                        ARIADNE_TESTING_EXPECT_EQUAL(scratch.retained_elements(), retained);
+                        for (std::size_t n = 0; n < samples; ++n) {
+                            for (std::size_t j = 0; j < rows; ++j) {
+                                ARIADNE_TESTING_EXPECT_EQUAL(
+                                    std::bit_cast<std::uint64_t>(output[n][j]),
+                                    std::bit_cast<std::uint64_t>(activate(reference[n][j])));
+                                ARIADNE_TESTING_EXPECT_EQUAL(
+                                    std::bit_cast<std::uint64_t>(pre[n][j]),
+                                    std::bit_cast<std::uint64_t>(traced ? reference[n][j] : -0.0));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        const std::vector<double> weights{1.0, 1.0}, biases{1e308};
+        Rows input{{0.0, 0.0}, {0.0, 0.0}, {1e308, -1e308}};
+        Rows output(3u, std::vector<double>(1u));
+        const auto x = [&](std::size_t n) { return std::span<const double>(input[n]); };
+        const auto y = [&](std::size_t n) { return std::span<double>(output[n]); };
+        const auto identity = [](double v) { return v; };
+        for (auto path: {Batch::BatchAffinePath::Direct, Batch::BatchAffinePath::PackedPair}) {
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                Batch::forward_batch_layer(weights, biases, 2u, 3u, x, y, y,
+                                           identity, path, 1u, scratch));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::forward_batch_layer(weights, biases, 1u, 3u, x, y, y,
+                                           identity, path, 1u, scratch));
+        }
+        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+            Batch::forward_batch_layer(weights, biases, 2u, 3u, x, y, y,
+                identity, Batch::BatchAffinePath::PackedPair, 0u, scratch));
+        input[2].clear();
+        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+            Batch::forward_batch_layer(weights, biases, 2u, 3u, x, y, y,
+                identity, Batch::BatchAffinePath::PackedPair, 1u, scratch));
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -803,6 +881,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_independent_forward_accumulators);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_packed_affine_candidates);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_packed_affine_pair);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_forward_layer);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);

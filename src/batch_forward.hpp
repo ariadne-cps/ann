@@ -1,0 +1,137 @@
+/***************************************************************************
+ *            src/batch_forward.hpp
+ *
+ *  Copyright  2026  Luca Geretti
+ *
+ ****************************************************************************/
+
+/*
+ *  This file is part of Ariadne ANN.
+ *
+ *  Ariadne ANN is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  (at your option) any later version.
+ *
+ *  Ariadne ANN is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with Ariadne ANN. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/** @file src/batch_forward.hpp
+ *  @brief Private layer-batch forward producer and reusable packed workspace.
+ */
+#ifndef ARIADNE_ANN_BATCH_FORWARD_HPP
+#define ARIADNE_ANN_BATCH_FORWARD_HPP
+
+#include <algorithm>
+#include <span>
+#include <stdexcept>
+#include <vector>
+
+#include "packed_affine.hpp"
+
+namespace Ariadne::NeuralCpu::Detail {
+
+enum class BatchAffinePath { Direct, PackedPair };
+
+/** @brief Operation-local storage for one bounded weight panel.
+ *  Views expire on the next acquire. Capacity is retained between layers,
+ *  but neither packed weights nor snapshot identity are cached.
+ */
+class ForwardPanelScratch {
+  public:
+    std::span<double> acquire(std::size_t width, std::size_t rows) {
+        const auto count = DenseKernel::packed_affine_elements(width, rows);
+        if (count > values_.size())
+            values_.resize(count);
+        return std::span<double>(values_).first(count);
+    }
+
+    std::size_t retained_elements() const noexcept { return values_.size(); }
+
+  private:
+    std::vector<double> values_;
+};
+
+/** @brief Produce one layer for independent sample rows.
+ *
+ *  Panel packing and reuse across a batch follow the macro/microkernel
+ *  decomposition of @cite Goto2008AnatomyGEMM and @cite VanZee2015BLIS.
+ *  Unlike general GEMM, each output uses ordered checked FMA starting
+ *  from its bias. Activation is supplied by the existing engine.
+ *
+ *  InputAt, AffineAt and OutputAt return spans for a given sample.
+ *  AffineAt may designate the same row as OutputAt (untraced), or a
+ *  separate preactivation row (traced). All other writable rows are
+ *  disjoint from one another and the read-only input/parameter spans.
+ *  The caller owns all rows and discards results on failure.
+ *  The path and panel limit are explicit experimental choices; this
+ *  function does not implement automatic shape dispatch.
+ */
+template<class InputAt, class AffineAt, class OutputAt, class Activate>
+void forward_batch_layer(std::span<const double> weights,
+                         std::span<const double> biases,
+                         std::size_t width, std::size_t samples,
+                         InputAt input_at, AffineAt affine_at,
+                         OutputAt output_at, Activate activate,
+                         BatchAffinePath path, std::size_t panel_rows,
+                         ForwardPanelScratch& scratch) {
+    const auto rows = biases.size();
+    if (weights.size() != DenseKernel::packed_affine_elements(width, rows))
+        throw std::invalid_argument("Invalid batch affine weights");
+    if (path != BatchAffinePath::Direct && path != BatchAffinePath::PackedPair)
+        throw std::invalid_argument("Unknown batch affine path");
+    if (path == BatchAffinePath::PackedPair && panel_rows == 0u)
+        throw std::invalid_argument("Zero batch affine panel width");
+    for (std::size_t n = 0; n < samples; ++n) {
+        if (input_at(n).size() != width || affine_at(n).size() != rows ||
+            output_at(n).size() != rows)
+            throw std::invalid_argument("Invalid batch affine row dimensions");
+    }
+    if (samples == 0u || rows == 0u)
+        return;
+
+    switch (path) {
+        case BatchAffinePath::Direct:
+            for (std::size_t n = 0; n < samples; ++n)
+                DenseKernel::affine_rows_native(weights, input_at(n), biases, affine_at(n));
+            break;
+        case BatchAffinePath::PackedPair: {
+            const auto panel = std::min(panel_rows, rows);
+            auto buffer = scratch.acquire(width, panel);
+            for (std::size_t first = 0; first < rows;) {
+                const auto count = std::min(panel, rows - first);
+                auto packed = buffer.first(width * count);
+                DenseKernel::pack_affine_panel(weights, width, rows, first, count, packed);
+                const auto panel_biases = biases.subspan(first, count);
+                std::size_t n = 0u;
+                for (; samples - n >= 2u; n += 2u)
+                    DenseKernel::affine_panel_packed_pair(packed, input_at(n), input_at(n + 1u),
+                        panel_biases, affine_at(n).subspan(first, count),
+                        affine_at(n + 1u).subspan(first, count));
+                for (; n < samples; ++n)
+                    DenseKernel::affine_panel_packed_candidate(packed, input_at(n),
+                        panel_biases, affine_at(n).subspan(first, count));
+                first += count;
+            }
+            break;
+        }
+        default:
+            throw std::invalid_argument("Unknown batch affine path");
+    }
+    for (std::size_t n = 0; n < samples; ++n) {
+        const auto affine = affine_at(n);
+        auto output = output_at(n);
+        for (std::size_t row = 0; row < rows; ++row)
+            output[row] = activate(affine[row]);
+    }
+}
+
+} // namespace Ariadne::NeuralCpu::Detail
+
+#endif // ARIADNE_ANN_BATCH_FORWARD_HPP
