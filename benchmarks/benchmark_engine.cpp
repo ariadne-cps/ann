@@ -74,7 +74,10 @@ void report_peak_memory() {
 
 struct Shape {
     const char* name;
-    std::size_t inputs, width, depth, outputs;
+    std::size_t inputs;
+    std::vector<std::size_t> hidden;
+    std::size_t outputs;
+    bool focused_only = false;
 };
 
 struct Options {
@@ -93,14 +96,17 @@ struct Options {
 void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
          const Options& selection) {
     std::vector<NeuralDenseLayerSpec> layers;
-    for (std::size_t i = 0; i < shape.depth; ++i)
-        layers.push_back({shape.width, NeuralActivation::Tanh});
+    for (const auto width: shape.hidden)
+        layers.push_back({width, NeuralActivation::Tanh});
     layers.push_back({shape.outputs, NeuralActivation::Identity});
     const auto initial = neural_initialize_parameters(
         NeuralNetwork(shape.inputs, layers), selection.seed);
     if (selection.forward_path == "candidate") {
         const auto panel = Batch::candidate_packed_panel_rows(initial.network(), batch);
-        std::cerr << "candidate_panel_rows," << panel << '\n';
+        std::cerr << "candidate_panel_rows," << panel << '\n'
+                  << "candidate_simd_available,"
+                  << (NeuralCpu::DenseKernel::neon_available ||
+                      NeuralCpu::DenseKernel::avx_fma_available()) << '\n';
     }
     std::vector<std::vector<double>> inputs(batch, std::vector<double>(shape.inputs));
     std::vector<std::vector<double>> targets(batch, std::vector<double>(shape.outputs));
@@ -443,15 +449,22 @@ int main(int argc, const char* argv[]) {
         std::cerr << std::setprecision(std::numeric_limits<double>::max_digits10);
         std::cout << "shape,parameters,batch,seed,operation,median_ns,min_ns,max_ns,mad_ns,p95_ns,samples,warmups,workers\n";
         const Shape shapes[] = {
-            {"pendulum", 2u, 32u, 2u, 1u},
-            {"cartpole", 4u, 64u, 2u, 1u},
-            {"manipulator", 12u, 128u, 2u, 6u},
-            {"quadrotor", 12u, 128u, 3u, 4u},
-            {"multidimensional", 32u, 256u, 3u, 8u},
-            {"stress", 64u, 512u, 3u, 16u}
+            {"pendulum", 2u, {32u, 32u}, 1u},
+            {"cartpole", 4u, {64u, 64u}, 1u},
+            {"manipulator", 12u, {128u, 128u}, 6u},
+            {"quadrotor", 12u, {128u, 128u, 128u}, 4u},
+            {"multidimensional", 32u, {256u, 256u, 256u}, 8u},
+            {"stress", 64u, {512u, 512u, 512u}, 16u},
+            {"mixed-odd", 7u, {33u, 65u}, 9u, true},
+            {"mixed-rect", 12u, {129u, 63u, 255u}, 8u, true},
+            {"mixed-wide", 64u, {512u, 32u, 257u}, 16u, true},
+            {"narrow-boundary", 7u, {31u, 65u}, 9u, true},
+            {"shallow", 64u, {128u}, 16u, true}
         };
         bool matched = false;
         for (const auto& shape: shapes) {
+            if (selection.shape.empty() && shape.focused_only)
+                continue;
             if (!selection.shape.empty() && selection.shape != shape.name)
                 continue;
             matched = true;

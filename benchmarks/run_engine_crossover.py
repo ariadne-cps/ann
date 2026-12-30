@@ -20,14 +20,36 @@ from run_packed_affine import energy, hardware, timestamp
 SHAPES = {"pendulum": (2, 32, 2, 1), "cartpole": (4, 64, 2, 1),
           "manipulator": (12, 128, 2, 6), "quadrotor": (12, 128, 3, 4),
           "multidimensional": (32, 256, 3, 8), "stress": (64, 512, 3, 16)}
+# Explicitly named extra geometries; do not extend the original full sweep.
+FOCUSED_SHAPES = {"mixed-odd": (7, (33, 65), 9),
+                  "mixed-rect": (12, (129, 63, 255), 8),
+                  "mixed-wide": (64, (512, 32, 257), 16),
+                  "narrow-boundary": (7, (31, 65), 9),
+                  "shallow": (64, (128,), 16)}
+# Each pair gives a batch and the expected candidate panel on a SIMD host.
+FOCUSED_BATCHES = {
+    "mixed-odd": ((7, 0), (8, 16), (9, 0), (10, 16), (16, 16), (256, 16)),
+    "mixed-rect": ((8, 16), (10, 16), (64, 16), (256, 16)),
+    "mixed-wide": ((8, 16), (64, 16), (66, 0)),
+    "narrow-boundary": ((8, 0), (64, 0)),
+    "shallow": ((8, 0), (64, 0)),
+    "pendulum": ((5, 0), (6, 0), (7, 0), (9, 0), (10, 16), (14, 16)),
+    "multidimensional": ((64, 16),),
+}
 BATCHES = (1, 3, 4, 8, 12, 16, 32, 64, 128, 256)
 OPERATIONS = ("infer_batch", "train_step")
 MODES = (("e5", 16), ("direct", 16), ("packed-pair", 16), ("packed-pair", 64))
+FOCUSED_MODES = (("e5", 16), ("direct", 16), ("packed-pair", 16), ("candidate", 16))
 
 
 def parameter_count(shape):
-    inputs, width, depth, outputs = SHAPES[shape]
-    return (inputs + 1) * width + (depth - 1) * (width + 1) * width + (width + 1) * outputs
+    if shape in FOCUSED_SHAPES:
+        inputs, hidden, outputs = FOCUSED_SHAPES[shape]
+    else:
+        inputs, width, depth, outputs = SHAPES[shape]
+        hidden = (width,) * depth
+    widths = (inputs, *hidden, outputs)
+    return sum((a + 1) * b for a, b in zip(widths, widths[1:]))
 
 
 def verify(csv_path, stderr_path, shape, batch, operation, mode, panel, samples, warmups):
@@ -50,11 +72,20 @@ def verify(csv_path, stderr_path, shape, batch, operation, mode, panel, samples,
     for key, value in (("forward_path", mode), ("panel_rows", str(panel))):
         if [line.split(",", 1)[1] for line in lines if line.startswith(key + ",")] != [value]:
             raise RuntimeError(f"Missing or mismatched {key}: {stderr_path}")
+    candidate_panel = None
+    if mode == "candidate":
+        expected_panel = dict(FOCUSED_BATCHES[shape])[batch]
+        for key, value in (("candidate_simd_available", "1"),
+                           ("candidate_panel_rows", str(expected_panel))):
+            if [line.split(",", 1)[1] for line in lines if line.startswith(key + ",")] != [value]:
+                raise RuntimeError(f"Missing or mismatched {key}: {stderr_path}")
+        candidate_panel = expected_panel
     rss = [line.split(",", 1)[1] for line in lines if line.startswith("process_peak_rss_bytes,")]
     if len(rss) != 1 or (rss[0] != "unavailable" and int(rss[0]) <= 0):
         raise RuntimeError(f"Missing peak RSS: {stderr_path}")
     return {"median_ns": median, "mad_ns": mad, "p95_ns": p95,
-            "peak_rss_bytes": None if rss[0] == "unavailable" else int(rss[0])}
+            "peak_rss_bytes": None if rss[0] == "unavailable" else int(rss[0]),
+            **({"candidate_panel_rows": candidate_panel} if candidate_panel is not None else {})}
 
 
 def main():
@@ -63,6 +94,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=4, choices=(4, 8),
                         help="Balanced position of each mode in every four-round block")
+    parser.add_argument("--focused", action="store_true",
+                        help="E6c3b boundary/mixed-shape and automatic candidate comparison")
     parser.add_argument("--conditions", default="")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
@@ -94,11 +127,20 @@ def main():
     if {Path(entry["file"]).name for entry in commands} != {
             "benchmark_engine.cpp", "inference.cpp", "training.cpp"}:
         parser.error("Missing engine compile commands")
-    cases = [(shape, batch, operation) for shape in SHAPES
-             for batch in BATCHES if shape != "stress" or batch <= 64
-             for operation in OPERATIONS]
+    if args.focused:
+        modes = FOCUSED_MODES
+        cases = [(shape, batch, operation) for shape, batches in FOCUSED_BATCHES.items()
+                 for batch, _ in batches for operation in OPERATIONS]
+        preflight_shape, preflight_batch = "mixed-odd", 8
+    else:
+        modes = MODES
+        cases = [(shape, batch, operation) for shape in SHAPES
+                 for batch in BATCHES if shape != "stress" or batch <= 64
+                 for operation in OPERATIONS]
+        preflight_shape, preflight_batch = "cartpole", 3
     identity = {
-        "campaign": "E6c-engine-crossover", "started_utc": timestamp(),
+        "campaign": "E6c3b-focused" if args.focused else "E6c-engine-crossover",
+        "started_utc": timestamp(),
         "checkout": capture(["git", "rev-parse", "HEAD"], root),
         "submodules": pins, "executable_sha256": digest(exe),
         "collector_sha256": digest(Path(__file__)),
@@ -109,7 +151,7 @@ def main():
         "system": platform.system(), "release": platform.release(),
         "machine": platform.machine(), "hardware": hardware(root),
         "energy_before": energy(root), "conditions": args.conditions,
-        "rounds": args.rounds, "cases": cases, "modes": MODES,
+        "rounds": args.rounds, "cases": cases, "modes": modes,
         "runs": [], "campaign_complete": False,
     }
     output.mkdir(parents=True, exist_ok=False)
@@ -147,8 +189,8 @@ def main():
     save()
     try:
         for operation in OPERATIONS:
-            for mode, panel in MODES:
-                run(0, "cartpole", 3, operation, mode, panel, True)
+            for mode, panel in modes:
+                run(0, preflight_shape, preflight_batch, operation, mode, panel, True)
         # Balanced Latin-square positions; the second block reverses the
         # first block's orders. Each comparison is host/case/round-local.
         orders = ((0, 1, 3, 2), (1, 2, 0, 3), (2, 3, 1, 0), (3, 0, 2, 1))
@@ -159,7 +201,7 @@ def main():
             traversal = cases if round_index % 2 else reversed(cases)
             for shape, batch, operation in traversal:
                 for index in order:
-                    mode, panel = MODES[index]
+                    mode, panel = modes[index]
                     run(round_index, shape, batch, operation, mode, panel)
         if (digest(exe) != identity["executable_sha256"]
                 or digest(cache) != identity["cache_sha256"]

@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6c2 CI 18/18 green; E6c3a shared experimental dispatch policy, fixed E5 controls and functional tests implemented; focused local validation before production selection; E6d pending |
+| E6 | Cache blocking, packing and shape dispatch | E6c3a functional CI 17/18 successful, one pending at follow-up; E6c3b focused local campaign implemented; E6c3c production activation and E6d qualification pending |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -4505,3 +4505,61 @@ and the Xeon B64 training outlier; do not repeat the full E6c2
 campaign. The public default remains E5 until that evidence is
 reviewed. E6d still requires matched end-to-end fixed work, epochs,
 time-to-target and memory qualification.
+
+
+### E6c3b focused dispatch validation campaign (2026-12-31)
+
+E6c3a development commit `b43b1fc42fd3907919a5cdc9de88a92049d62e19`
+is published. At preparation of this increment, the effective main
+had 17 successful CI checks, one in progress and no known failures.
+Qualification remains pending until all checks succeed.
+
+Extend benchmark_engine with explicitly selected geometries only:
+mixed-odd (7 -> 33 -> 65 -> 9), mixed-rect (12 -> 129 -> 63 ->
+255 -> 8), mixed-wide (64 -> 512 -> 32 -> 257 -> 16),
+narrow-boundary (7 -> 31 -> 65 -> 9), shallow (64 -> 128 -> 16).
+The original six default workload shapes and their topology remain
+unchanged. Hidden activations are tanh and output is identity.
+No production dispatch or numerical algorithm changes.
+
+The existing run_engine_crossover.py --focused option selects
+24 shape/batch combinations, both infer_batch and train_step:
+48 cases, four modes (E5, layer-major Direct, PackedPair P16,
+and candidate), four balanced process orders, seven timed samples
+and two warmups per run. Total 768 measured processes plus eight
+preflight per host (776). The original full campaign remains the
+default, but need not be repeated. Compare candidate against E5
+and explicit PackedPair in the same case/round; validate the
+candidate panel decision and actual SIMD availability in stderr,
+as well as the existing bitwise E5 oracle, timing distribution,
+identity and peak RSS checks. The measured candidate path includes
+the selection cost. Candidate fallback cases also have explicit
+packed timings for investigating potential future extensions.
+The focused campaign requires a NEON or AVX/FMA host; it is not
+a portable CPU performance qualification.
+
+Case/batch matrix (candidate selects zero on ineligible cases):
+- mixed-odd: 7, 8, 9, 10, 16, 256;
+- mixed-rect: 8, 10, 64, 256;
+- mixed-wide: 8, 64, 66;
+- narrow-boundary: 8, 64;
+- shallow: 8, 64;
+- pendulum: 5, 6, 7, 9, 10, 14;
+- multidimensional: 64 (revisit earlier isolated Xeon regression).
+
+The campaign is a targeted validation, not exhaustive coverage of
+all geometries, activations or processors in the candidate envelope.
+Do not declare production speedup before examining paired local
+results, including fallback overhead and adverse rounds. If evidence
+does not support the candidate region, narrow or revise the shared
+policy before activation. E6d remains required.
+
+Maintainer-only Release commands (from clean repo root):
+
+    cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --build build-release --target benchmark_engine --parallel
+    python3 benchmarks/run_engine_crossover.py --focused --build-dir build-release --output e6c3b-focused
+
+Use fresh output directories and separate M3/Xeon archives.
+The collector records source and build identity, hardware and
+energy conditions. CI is functional qualification only.
