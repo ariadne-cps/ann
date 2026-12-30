@@ -19,9 +19,12 @@ from run_engine_baseline import capture, digest, optional_capture
 # Includes short, odd/fringe, common hidden-layer and stress dimensions.
 SHAPES = ((2, 1), (4, 64), (7, 9), (127, 129), (128, 128),
           (256, 256), (512, 512))
-BATCHES = (1, 16, 64)
+BATCHES = (1, 3, 16, 64)
 PANELS = (4, 16, 64)
-MODES = ("direct", "packed", "pack-only", "compute-only")
+MODES = ("direct", "packed", "packed-pair", "pack-only", "compute-only", "compute-pair")
+# Full-layer triplets are measured together; diagnostics form a separate triplet.
+FULL_MODES = MODES[:3]
+DIAGNOSTIC_MODES = MODES[3:]
 
 
 def timestamp():
@@ -37,14 +40,23 @@ def hardware(root):
                    "number_processors", "physical_memory", "sppci_model",
                    "sppci_cores", "sppci_bus", "sppci_vendor",
                    "spdisplays_metal", "spdisplays_metal_version",
-                   "spdisplays_device_type", "spdisplays_vendor"}
+                   "spdisplays_device_type", "spdisplays_vendor",
+                   "spdisplays_metalfamily", "spdisplays_metal_family",
+                   "spdisplays_metal_support", "sppci_metal", "sppci_metalfamily"}
         profile = {}
         if raw:
             for section, items in json.loads(raw).items():
                 profile[section] = [{k: v for k, v in item.items()
                                      if k in allowed} for item in items]
+        # The text presentation can expose the Metal version even when the JSON
+        # schema differs between macOS versions. Retain only Metal Support lines.
+        display_text = optional_capture(["system_profiler", "SPDisplaysDataType"], root)
+        metal_support = [line.strip() for line in (display_text or "").splitlines()
+                         if re.match(r"^\s*Metal(?:\s+Support|\s+Family|\s+Version)?\s*:",
+                                     line, re.IGNORECASE)]
         return {
             "profile": profile,
+            "metal_support": metal_support,
             "sysctl": {key: optional_capture(["sysctl", "-n", key], root)
                        for key in ("hw.model", "hw.memsize", "hw.physicalcpu",
                                    "hw.logicalcpu", "hw.perflevel0.physicalcpu",
@@ -75,7 +87,7 @@ def verify_csv(path, width, rows, batch, panel, mode, iterations, samples, warmu
         raise RuntimeError(f"Expected exactly one result: {path}")
     row = result[0]
     panel = min(panel, rows)
-    scope = "full-layer" if mode in ("direct", "packed") else "first-panel"
+    scope = "full-layer" if mode in FULL_MODES else "first-panel"
     expected = {"inputs": width, "outputs": rows, "batch": batch,
                 "panel_rows": panel, "iterations": iterations,
                 "scratch_bytes": 0 if mode == "direct" else width * panel * 8,
@@ -95,7 +107,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=Path("build-release"))
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--rounds", type=int, default=4, choices=(2, 4))
+    parser.add_argument("--rounds", type=int, default=6, choices=(2, 6),
+                        help="Six rounds cover all three-mode orders; two are exploratory")
     parser.add_argument("--conditions", default="",
                         help="Optional maintainer note about power and environment")
     args = parser.parse_args()
@@ -150,7 +163,8 @@ def main():
         "machine": platform.machine(), "hardware": hardware(root),
         "energy_before": energy(root), "conditions": args.conditions,
         "rounds": args.rounds, "shapes": SHAPES, "batches": BATCHES,
-        "panels": PANELS, "runs": [], "disassembly_attempts": [],
+        "panels": PANELS, "modes": MODES, "campaign": "E6a3b2",
+        "runs": [], "disassembly_attempts": [],
         "campaign_complete": False,
     }
     output.mkdir(parents=True, exist_ok=False)
@@ -166,7 +180,7 @@ def main():
         iterations = max(1, min(8192, 262144 // (width * rows * batch)))
         if mode == "pack-only":
             iterations = max(1, min(8192, 262144 // (width * panel)))
-        if mode == "compute-only":
+        if mode in ("compute-only", "compute-pair"):
             iterations = max(1, min(8192, 262144 // (width * panel * batch)))
         samples, warmups = 7, 3
         if preflight:
@@ -203,7 +217,7 @@ def main():
     save()
     try:
         for mode in MODES:
-            run(0, 7, 9, 3, 4, mode, True)
+            run(0, 7, 9, 3, 9, mode, True)
         disassembly = output / "disassembly.txt"
         for tool in candidates:
             command = [tool, "-d", "-C", str(exe)]
@@ -221,12 +235,20 @@ def main():
             raise RuntimeError("Disassembly failed")
         cases = [(w, r, b, p) for w, r in SHAPES for b in BATCHES
                  for p in sorted({min(r, p) for p in PANELS})]
+        # All six permutations within each triplet, alternating case traversal
+        # and which triplet goes first. The same case and round remain paired.
+        permutations = ((0, 1, 2), (2, 1, 0), (1, 2, 0),
+                        (0, 2, 1), (2, 0, 1), (1, 0, 2))
         for round_index in range(1, args.rounds + 1):
             order = cases if round_index % 2 else list(reversed(cases))
+            permutation = permutations[round_index - 1]
+            groups = (FULL_MODES, DIAGNOSTIC_MODES)
+            if round_index % 2 == 0:
+                groups = tuple(reversed(groups))
             for w, r, b, p in order:
-                offset = (round_index - 1) % len(MODES)
-                for mode in MODES[offset:] + MODES[:offset]:
-                    run(round_index, w, r, b, p, mode)
+                for group in groups:
+                    for index in permutation:
+                        run(round_index, w, r, b, p, group[index])
         if (digest(exe) != identity["executable_sha256"]
                 or digest(cache) != identity["cache_sha256"]
                 or digest(compilation) != identity["compile_commands_sha256"]

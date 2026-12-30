@@ -46,7 +46,7 @@ using namespace Ariadne;
 namespace Bench = Ariadne::Benchmarking;
 namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
 
-enum class Mode { Direct, Packed, PackOnly, ComputeOnly };
+enum class Mode { Direct, Packed, PackedPair, PackOnly, ComputeOnly, ComputePair };
 
 struct Options {
     unsigned inputs = 128u;
@@ -62,8 +62,10 @@ const char* mode_name(Mode mode) {
     switch (mode) {
         case Mode::Direct: return "direct";
         case Mode::Packed: return "packed";
+        case Mode::PackedPair: return "packed-pair";
         case Mode::PackOnly: return "pack-only";
         case Mode::ComputeOnly: return "compute-only";
+        case Mode::ComputePair: return "compute-pair";
         default: throw std::logic_error("Invalid affine benchmark mode");
     }
 }
@@ -71,7 +73,8 @@ const char* mode_name(Mode mode) {
 void run(const Options& o, const Bench::Runner& runner) {
     const std::size_t width = o.inputs, rows = o.outputs, batch = o.batch;
     const std::size_t panel = std::min<std::size_t>(o.panel, rows);
-    const bool diagnostic = o.mode == Mode::PackOnly || o.mode == Mode::ComputeOnly;
+    const bool diagnostic = o.mode == Mode::PackOnly || o.mode == Mode::ComputeOnly ||
+                            o.mode == Mode::ComputePair;
     const std::size_t result_rows = diagnostic ? panel : rows;
     const std::size_t scratch_size = o.mode == Mode::Direct ? 0u : width * panel;
     std::vector<double> weights(width * rows), biases(rows), inputs(width * batch);
@@ -108,10 +111,23 @@ void run(const Options& o, const Bench::Runner& runner) {
         Kernel::pack_affine_panel(w, width, rows, first, count, packed);
         return packed;
     };
+    const auto compute_panel = [&](std::span<const double> packed, std::size_t first,
+                                   std::size_t count, bool paired) {
+        std::size_t n = 0u;
+        if (paired) {
+            for (; batch - n >= 2u; n += 2u)
+                Kernel::affine_panel_packed_pair(packed, x(n), x(n + 1u),
+                    b.subspan(first, count), y(n).subspan(first, count),
+                    y(n + 1u).subspan(first, count));
+        }
+        for (; n < batch; ++n)
+            Kernel::affine_panel_packed_candidate(packed, x(n),
+                b.subspan(first, count), y(n).subspan(first, count));
+    };
     const auto prepare = [&] {
         std::fill(output.begin(), output.end(), 0.0);
         std::fill(scratch.begin(), scratch.end(), 0.0);
-        if (o.mode == Mode::ComputeOnly)
+        if (o.mode == Mode::ComputeOnly || o.mode == Mode::ComputePair)
             (void)pack(0u, panel);
     };
     const auto work = [&] {
@@ -123,13 +139,12 @@ void run(const Options& o, const Bench::Runner& runner) {
                         Kernel::affine_rows_native(w, x(n), b, y(n));
                     break;
                 case Mode::Packed:
+                case Mode::PackedPair:
                     // One bounded panel is reused across every sample.
                     for (std::size_t first = 0; first < rows; first += panel) {
                         const auto count = std::min(panel, rows - first);
                         const auto packed = pack(first, count);
-                        for (std::size_t n = 0; n < batch; ++n)
-                            Kernel::affine_panel_packed_candidate(packed, x(n),
-                                b.subspan(first, count), y(n).subspan(first, count));
+                        compute_panel(packed, first, count, o.mode == Mode::PackedPair);
                     }
                     break;
                 case Mode::PackOnly:
@@ -138,10 +153,9 @@ void run(const Options& o, const Bench::Runner& runner) {
                     Bench::keep_alive(scratch.back());
                     break;
                 case Mode::ComputeOnly:
+                case Mode::ComputePair:
                     // Diagnostic: same first panel, already packed.
-                    for (std::size_t n = 0; n < batch; ++n)
-                        Kernel::affine_panel_packed_candidate(scratch, x(n),
-                            b.first(panel), y(n));
+                    compute_panel(scratch, 0u, panel, o.mode == Mode::ComputePair);
                     break;
                 default:
                     throw std::logic_error("Invalid affine benchmark mode");
@@ -197,14 +211,16 @@ int main(int argc, const char* argv[]) {
         add("samples", "Measured trials (3..51)", o.samples, 3u, 51u);
         add("iterations", "Work repetitions (1..1000000)", o.iterations, 1u, 1000000u);
         parsers.append(make_valued_argument_parser("", "mode",
-            "direct, packed, pack-only, compute-only",
+            "direct, packed, packed-pair, pack-only, compute-only, compute-pair",
             [&o](const String& value) -> VoidFunction {
                 const std::string name(value);
                 Mode mode;
                 if (name == "direct") mode = Mode::Direct;
                 else if (name == "packed") mode = Mode::Packed;
+                else if (name == "packed-pair") mode = Mode::PackedPair;
                 else if (name == "pack-only") mode = Mode::PackOnly;
                 else if (name == "compute-only") mode = Mode::ComputeOnly;
+                else if (name == "compute-pair") mode = Mode::ComputePair;
                 else throw std::invalid_argument("Unknown packed affine mode");
                 return [&o, mode] { o.mode = mode; };
             }));

@@ -535,21 +535,27 @@ Metal 4. Keep M3 results separate from M2 Ultra and record power and
 thermal conditions automatically.
 
 
-### E6a2 local packed affine campaign
+### E6a3b2 local register-blocking campaign
 
-After the E6a2 compile/functional CI is green, from ANN repository root:
+The initial E6a2 campaigns are complete on M3 and Xeon; do not rerun
+them independently. The E6a3b1 register-blocked kernel has passed
+all 18 functional CI checks. The new benchmark compares the same
+E5 direct and original packed paths with a two-sample packed
+microtile. After E6a3b2 compile CI is green, from ANN repository root:
 
 ```sh
 git pull --ff-only origin main
 cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
 cmake --build build-release --parallel --target benchmark_packed_affine
-python3 benchmarks/run_packed_affine.py --build-dir build-release --output ann-e6a2-packed
-tar -czf ann-e6a2-packed.tar.gz ann-e6a2-packed
+python3 benchmarks/run_packed_affine.py --build-dir build-release --output ann-e6a3b2-m3
+tar -czf ann-e6a3b2-m3.tar.gz ann-e6a3b2-m3
 ```
 
-Use a fresh output directory for each host. On the MacBook Air use
-AC power and disable Low Power Mode; the collector records available
-power and thermal diagnostics. Keep M3 and Xeon results separate
-from M2 Ultra. Full-layer direct versus packed includes packing
-cost; pack-only and compute-only are first-panel diagnostics.
-No performance execution in CI or production dispatch change.
+On Xeon, replace the output and archive stem with ann-e6a3b2-x86.
+Use fresh directories. The default campaign adds odd batch size 3,
+uses all six orders for the three full-layer candidates and for
+the first-panel diagnostics, and records the actual disassembly,
+hardware and power conditions. On M3 use AC power and disable Low
+Power Mode. Keep host results separate. The first-panel diagnostics
+are not full-layer timings. No timing in CI or production dispatch
+change. The two-round option is exploratory only.

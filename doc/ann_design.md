@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6a3b two-sample register-blocked candidate and oracle tests implemented; functional CI pending; comparative benchmark adaptation next |
+| E6 | Cache blocking, packing and shape dispatch | E6a3b1 functional CI 18/18 green; E6a3b2 paired three-candidate benchmark and collector implemented; compile CI and local timings pending; production dispatch unchanged |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -4017,3 +4017,40 @@ benchmark and collector to compare direct, original packed and
 register-blocked packed modes, including odd batch sizes and actual
 disassembly, and repairs Metal metadata capture. Existing E6a2
 archives are retained; no standalone repetition is required.
+
+
+### E6a3b2 matched register-blocked benchmark (2026-12-30)
+
+Parent `88ef9a51584ceb2216c7a101ab223406aa4cb1e8`: all 18 returned CI checks successful.
+The existing benchmark now also exposes `packed-pair` and
+`compute-pair`. Both packed variants share the same bounded panel,
+packing routine, input data, sample-major output and scalar E5
+bitwise verification outside timing. The paired mode computes two
+samples per microtile and delegates an odd last sample to the
+original packed candidate. Full-layer direct, packed and packed-pair
+include all applicable computation and packing costs; the three
+first-panel diagnostics remain separate. No dispatch change.
+
+The collector retains the seven original shapes and three nominal
+panel widths, adds batch 3 to batches 1, 16, 64, and defaults to six
+rounds covering all six permutations of the full-layer triplet and
+of the diagnostic triplet. Case traversal and triplet order alternate
+between rounds. Clipping and deduplication yield 72 cases, 1296
+full-layer and 1296 diagnostic launches plus six preflights per host.
+All three full-layer variants have equal work repetitions for each
+case; both compute diagnostics likewise share repetitions. The
+two-round option remains exploratory. The preflight uses a 7x9
+layer, batch 3, panel 9, so both a full microtile and fringe are
+exercised on ARM64 and x86-64. The collector retains actual
+disassembly and executable provenance and checks the six modes'
+CSV settings and candidate identity. The macOS Metal metadata
+allowlist is expanded and a text fallback retains only Metal support
+lines, not raw system profiler output. Actual field capture remains
+to be verified on the target machine.
+
+Run only after E6a3b2 compile CI is green, locally on the M3 and
+Xeon hosts, using fresh output directories. This is a new matched
+campaign, not a standalone repeat of the original E6a2 baseline.
+No timing in CI. Compare within each host and case/round;
+the previous archives remain separate historical evidence.
+No speedup or shape threshold is claimed until measured.
