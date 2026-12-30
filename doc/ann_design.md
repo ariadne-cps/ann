@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6a3b1 functional CI 18/18 green; E6a3b2 paired three-candidate benchmark and collector implemented; compile CI and local timings pending; production dispatch unchanged |
+| E6 | Cache blocking, packing and shape dispatch | E6a3b2 CI 18/18 green; E6a3c matched M3/Xeon evidence qualifies register blocking for tested wide batched affine workloads; E6b integration next; production dispatch unchanged |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -4054,3 +4054,111 @@ campaign, not a standalone repeat of the original E6a2 baseline.
 No timing in CI. Compare within each host and case/round;
 the previous archives remain separate historical evidence.
 No speedup or shape threshold is claimed until measured.
+
+
+### E6a3c matched M3 and Xeon register-blocking evidence (2026-12-30)
+
+Both local archives were read directly and validated programmatically.
+Archive SHA-256 independently computed:
+- M3 `ann-e6a3b2-m3.tar.gz`:
+  `3d29f25759ca02f5e9e72d07c4c97fcf6d64d105c4bfb9b28787fa6be188aa97`.
+- Xeon `ann-e6a3b2-x86.tar.gz`:
+  `3f984cac24b16f1eb47bf65d647bdecabdc7bb2f80e3f1b7303e187c1c8f58a5`.
+
+Both manifests record checkout `9195ccb26756069492b0b3ca129039adde91478e`, whose 18 returned CI
+checks all succeeded, identical five dependency pins and collector
+SHA-256 `636dd2fe40d148498e4fbee07f5e959c58da980212843f328b9ae657a4e661db`.
+Release -O3 -DNDEBUG, one worker; M3 AppleClang 21.0.0, CMake 4.4.2,
+arm64; Xeon W-2155 GCC 13.3.0, CMake 3.28.3, x86_64, no global ISA
+flags. Manifest executable SHA-256 respectively
+`a9e48b681c01c9c3c9ede14d8d14ee719368f7eaed774688435a04e3b91fbda9`
+and `8216f3392f0d004ea467e164f5c0b807f8574b37c7f6a6af73d52db89666e83e`.
+The actual binaries are not included; these are recorded identities,
+not independently rehashed binaries. Disassembly SHA-256 values
+were independently recomputed and match the manifests:
+M3 `01cecb26613de14289da83c76ad4fea50106ae2d67f0b9743f97c620950636b6`,
+Xeon `d52fb4631bae233c469df42be593a634776ce32beb317f0131043f24c46d95ff`.
+
+Each archive contains 2598 completed launches, six preflights and
+2592 measured, all return codes zero. Each CSV was checked against
+its command, scope, repetition count, worker count, sample/warmup
+count, scratch size and finite timing distribution; each stderr
+against its architecture marker. Exactly 72 cases, six rounds and
+six modes; no missing or duplicate measured cases. Seven-sample
+summary timings, not raw individual sample durations, are available.
+432 matched full-layer triplets per host. Ratios are computed within
+the same host, case and round, then summarized by median; >1 favors
+the denominator. No cross-host absolute time comparison.
+
+| Host | Batch | Direct / old packed | Direct / packed-pair | Old packed / packed-pair | Compute-only / compute-pair | Pair wins vs direct |
+|---|---:|---:|---:|---:|---:|---:|
+| M3 | 1 | 0.4187 | 0.4189 | 1.0007 | 0.9993 | 0/108 |
+| M3 | 3 | 0.5743 | 0.8792 | 1.5465 | 1.7551 | 14/108 |
+| M3 | 16 | 0.6852 | 1.8150 | 2.6808 | 2.9652 | 103/108 |
+| M3 | 64 | 0.7083 | 1.9628 | 2.8547 | 2.9754 | 108/108 |
+| M3 | All | 0.6223 | 1.0191 | 1.5311 | 1.6682 | 225/432 |
+| Xeon | 1 | 0.3215 | 0.3218 | 0.9984 | 0.9979 | 0/108 |
+| Xeon | 3 | 0.5795 | 0.6885 | 1.1819 | 1.4040 | 3/108 |
+| Xeon | 16 | 0.8764 | 1.3325 | 1.5639 | 1.7173 | 95/108 |
+| Xeon | 64 | 0.9700 | 1.5380 | 1.6575 | 1.7061 | 96/108 |
+| Xeon | All | 0.6683 | 0.7723 | 1.2421 | 1.4077 | 194/432 |
+
+All 216 comparisons at batches 16 and 64 favor the register-blocked
+candidate over the original packed candidate on each host.
+All 144 wide-layer comparisons (four shapes, batches 16 and 64,
+three panel widths, six rounds) favor the pair candidate over E5
+on each host. Worst individual wide/batched ratio M3 1.24186,
+Xeon 1.10145; medians 1.94844 and 1.54926, respectively.
+36/72 M3 and 31/72 Xeon case medians win all six individual rounds.
+
+| Inputs x outputs | M3 b16 | M3 b64 | Xeon b16 | Xeon b64 |
+|---|---:|---:|---:|---:|
+| 127x129 | 1.8006 | 1.9400 | 1.3309 | 1.5392 |
+| 128x128 | 1.9288 | 2.0820 | 1.3389 | 1.5760 |
+| 256x256 | 1.8795 | 2.0419 | 1.3622 | 1.5334 |
+| 512x512 | 1.8621 | 2.0375 | 1.7337 | 1.8636 |
+
+Shape medians include every panel width and round. Best individual
+case medians: M3 128x128 b64 p4 2.1020x; Xeon 512x512 b64 p4
+2.0275x. Maximum packed scratch remains 262144 bytes.
+Batch 1 never beats E5; batch 3 generally loses despite improved
+compute. Do not select by aggregate medians across batch sizes.
+Neither the crossover between 3 and 16 nor arbitrary shapes are
+qualified by these samples.
+
+Actual disassembly M3 packed_pair_neon_impl at 0x10000766c,
+feature loop 0x1000076c0: paired contiguous coefficient load,
+two sample broadcasts, four fmla.2d, four facge.2d, three and.16b,
+one uminv.4s, fmov and cbz to exception path before loop back edge.
+Xeon packed_pair_avx_impl at 0x7920, loop 0x79a8--0x7a13:
+two vbroadcastsd, four memory-operand vfmadd231pd (YMM), four
+vandnpd and vcmple_oqpd, three vandpd, one vmovmskpd, comparison
+with 0xf and branch to exception path. The compiler emits repeated
+memory operands for coefficients on Xeon rather than necessarily
+keeping a shared explicit weight register. Both loops preserve
+per-feature finite-mask validation, with independent accumulators
+and no floating-point horizontal reduction. These observations
+do not isolate the microarchitectural contribution to speedup.
+
+M3 profile confirms Mac15,13, Z1JC000ENT/A, 24 GB, 4P+4E,
+10 integrated GPU cores. Metal Support: Metal 4 captured by the
+new fallback. AC power, 100% battery, lowpowermode 0 at endpoints;
+no recorded thermal/performance warning. Xeon governor schedutil
+before and after, power_supply empty; Quadro P1000 recorded by
+lspci, not used. Neither archive proves constant clocks/temperature.
+
+Decision: E6a3 evidence supports E6b integration of the same
+register-blocked packed candidate on both architectures for tested
+wide batched workloads. No repeat of either E6a3b2 campaign needed.
+E6b should use a shared layer/batch forward producer for inference
+and training trace, retaining sample-major output, checked activation,
+trace ownership and parameter-gradient/reverse sample order. Start
+with explicit experimental selection rather than automatic production
+dispatch. Reuse bounded caller-owned panel scratch across layers;
+no permanent duplicate weights or separate production implementations.
+E6c must derive shape dispatch from evidence (targeted crossover
+measurements if needed), preserve E5 for single-sample/unqualified
+shapes, and avoid arbitrary host-independent thresholds. E6d still
+requires end-to-end fixed-work and training qualification, scratch
+analysis and matched local performance. No GPU backend or threading
+change; no claim of end-to-end speedup yet.
