@@ -77,8 +77,13 @@ def main():
         raise RuntimeError("could not identify source Git revision and submodule state")
     if source_status.stdout.strip():
         raise RuntimeError("source checkout has tracked modifications; use a clean checkout")
-    if any(line and line[0] != " " for line in source_submodules.stdout.splitlines()):
-        raise RuntimeError("source submodule checkouts do not match the superproject pins")
+    # CMake may fetch dependencies into the build tree without initializing
+    # Git submodules. A leading '-' records the exact superproject gitlink
+    # pin but means no submodule worktree is present; this is acceptable.
+    # Reject only initialized submodules at a different revision ('+') or
+    # with merge conflicts ('U').
+    if any(line and line[0] in "+U" for line in source_submodules.stdout.splitlines()):
+        raise RuntimeError("initialized source submodule checkouts differ from the superproject pins")
 
     env = os.environ.copy()
     if sys.platform == "darwin":
