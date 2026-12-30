@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | ARM64 source-pinned library gate complete; Xeon E3/E5 engine campaign shows consistent end-to-end gains (243/243 paired fixed-work cases), but loaded-library disassembly probe must be rerun after inspector sample-count fix before final E5 qualification |
+| E5 | Portable and SIMD microkernels | ARM64 source-pinned library gate complete; Xeon E3/E5 engine campaign shows consistent gains (243/243 paired fixed-work cases). Inspector now distinguishes glibc-hwcaps candidates from the actually initialized ANN DSO; final x86 disassembly probe pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -3580,3 +3580,42 @@ final E5 qualification remains pending the successful x86 loaded
 library manifest/disassembly and green CI for the inspector correction.
 No benchmark execution in CI. E6 remains blocked until that final
 x86 provenance check is reviewed.
+
+
+### E5e3i distinguish glibc-hwcaps candidates from the loaded DSO (2026-12-30)
+
+The maintainer archive \`ann-e5-x86-provenance-final.tar.gz\` has SHA-256
+\`b1c4f6ac11419e85147f1517a7a6f6a52fed1858fc51ef74519882bf9c1f31d3\`.
+Both E3 and E5 inference probes completed successfully with three
+samples. Their loader diagnostics list several glibc-hwcaps
+\`trying file=\` candidates (x86-64-v4, v3 and v2) before the ordinary
+build-root path. Those are search candidates, not four loaded copies.
+
+The decisive glibc events are the \`calling init:\` lines:
+- E3 actually initialized
+  \`../ann-e3/build-release/libariadne-ann.so\`.
+- E5 actually initialized
+  \`./build-release/libariadne-ann.so\`.
+
+Both resolve inside their respective selected build directories.
+The previous parser incorrectly treated every \`trying file=\` candidate
+as loaded and therefore rejected the valid single-library case. The
+inspector now uses only glibc's \`calling init:\` events on Linux; the
+macOS path continues to use \`DYLD_PRINT_LIBRARIES\`. The manifest
+records which loader event supplied the loaded-library identity.
+This preserves the exactly-one-library and build-directory checks
+without mistaking glibc-hwcaps search paths for mapped DSOs.
+
+The uploaded archive contains loader diagnostics and linked-library
+output but no successful manifest or disassembly, because the old
+parser stopped before those steps. The updated inspector must therefore
+be rerun for E3 and E5 on the Xeon. Do not repeat any performance
+campaign or rebuild if the existing Release executables and libraries
+remain unchanged. After the new probe, require one actual initialized
+ANN library per checkout, source HEADs E3
+\`54140748c435c0c85250be990f59247a9e08d11d\` and E5 current main,
+clean tracked worktrees and matching initialized submodule pins.
+E5's disassembly must contain \`vfmadd\`, \`vmulpd\` and \`vmovmskpd\`.
+The previous 243/243 fixed-work comparisons and ARM64 qualification
+remain valid. E5 remains unqualified until these two x86 manifests and
+disassemblies pass review; no benchmark execution in CI.

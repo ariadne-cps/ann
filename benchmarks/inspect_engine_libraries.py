@@ -30,17 +30,32 @@ def digest(path):
     return h.hexdigest()
 
 
-def find_loaded_library(text):
+def find_loaded_library(text, loader):
+    """Return actual loaded ANN libraries, not paths merely tried by the loader."""
     matches = set()
-    for line in text.splitlines():
-        if "ariadne-ann" not in line:
-            continue
-        for value in re.findall(r"(/[^\s:]+libariadne-ann[^\s:]*)", line):
-            value = value.rstrip("),;")
-            if value.endswith((".dylib", ".so")) or ".so." in value:
+    if loader == "glibc":
+        # LD_DEBUG=libs prints many "trying file=" candidates, including
+        # glibc-hwcaps fallbacks. Only "calling init:" identifies the DSO
+        # that the dynamic loader actually mapped and initialized.
+        for line in text.splitlines():
+            marker = "calling init:"
+            if marker not in line:
+                continue
+            value = line.split(marker, 1)[1].strip().rstrip("),;")
+            if "libariadne-ann" in value and (value.endswith(".so") or ".so." in value):
                 matches.add(str(Path(value).resolve()))
+    elif loader == "dyld":
+        # DYLD_PRINT_LIBRARIES reports libraries actually loaded by dyld.
+        for line in text.splitlines():
+            if "ariadne-ann" not in line:
+                continue
+            for value in re.findall(r"(/[^\\s:]+libariadne-ann[^\\s:]*)", line):
+                value = value.rstrip("),;")
+                if value.endswith(".dylib"):
+                    matches.add(str(Path(value).resolve()))
+    else:
+        raise ValueError(f"unsupported loader kind: {loader}")
     return sorted(matches)
-
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -87,6 +102,7 @@ def main():
 
     env = os.environ.copy()
     if sys.platform == "darwin":
+        loader_kind = "dyld"
         env["DYLD_PRINT_LIBRARIES"] = "1"
         loader_command = ["otool", "-L", str(exe)]
         tool = shutil.which("llvm-objdump")
@@ -97,6 +113,7 @@ def main():
             except (OSError, subprocess.CalledProcessError):
                 tool = None
     else:
+        loader_kind = "glibc"
         env["LD_DEBUG"] = "libs"
         loader_command = ["ldd", str(exe)]
         tool = shutil.which("llvm-objdump") or shutil.which("objdump")
@@ -117,9 +134,9 @@ def main():
     if execution.returncode:
         raise RuntimeError(f"loader probe failed ({execution.returncode}); see {output}")
 
-    loaded = find_loaded_library(execution.stderr)
+    loaded = find_loaded_library(execution.stderr, loader_kind)
     if len(loaded) != 1:
-        raise RuntimeError("expected exactly one loaded libariadne-ann path; found: "
+        raise RuntimeError("expected exactly one actually loaded libariadne-ann path; found: "
                            + repr(loaded) + f"; see {output}")
     library = Path(loaded[0])
     try:
@@ -165,6 +182,8 @@ def main():
         "probe_command": command,
         "probe_returncode": execution.returncode,
         "linked_library_probe": loader_command,
+        "loaded_library_detection": ("glibc LD_DEBUG calling init event"
+                                      if loader_kind == "glibc" else "DYLD_PRINT_LIBRARIES"),
         "loaded_ann_library": str(library),
         "ann_library_sha256": digest(library),
         "disassembly_command": disassembly_command,

@@ -540,11 +540,12 @@ python3 benchmarks/inspect_engine_libraries.py \
 The Xeon E3/E5 end-to-end campaign has now completed: all 243
 paired fixed-work observations favor E5, with a median E5/E3 ratio
 of 0.3025 (3.31x speedup); epoch and time-to-target workloads also
-favor E5. Do not repeat these timings. The supplied x86 inspector
-archive did not complete its inference probes because it used one
-sample while the benchmark requires at least three. After the
-inspector sample-count fix passes CI, rerun only the two inspector
-commands below against the existing Release builds.
+favor E5. Do not repeat these timings. The latest x86 inspector run
+completed its inference probes but the parser counted glibc-hwcaps
+`trying file=` candidates as if they were all loaded DSOs. The updated
+parser now uses glibc's actual `calling init:` event. After this parser
+fix passes CI, rerun only the two inspector commands below against
+the existing Release builds.
 
 ```sh
 for trial in 1 2 3; do
