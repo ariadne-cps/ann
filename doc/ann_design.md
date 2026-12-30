@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6c1 CI 18/18 green; E6c2 paired M3/Xeon integrated measurements reviewed; conservative PackedPair panel-16 candidate supported for tested batches >=8; E6c3 shape-aware policy and E6d qualification next |
+| E6 | Cache blocking, packing and shape dispatch | E6c2 CI 18/18 green; E6c3a shared experimental dispatch policy, fixed E5 controls and functional tests implemented; focused local validation before production selection; E6d pending |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -4465,3 +4465,43 @@ E6d must still qualify production dispatch against E5/E3 with
 matched fixed work, training epochs/time-to-target and memory.
 No repeat of the complete E6c2 or prior E6a campaigns is required.
 Production selection has not changed in this evidence-only increment.
+
+
+### E6c3a shared experimental dispatch policy (2026-12-30)
+
+Parent `7260ebb2ff2564d6965bb85b89b1257ff940a3a2`: all 18 returned CI checks successful.
+One private candidate_packed_panel_rows policy selects either E5
+sample-major or E6 PackedPair P16 for inference and training.
+The candidate is intentionally not the public production default.
+Require actual NEON or AVX/FMA availability, even batch 8..256,
+three or four total dense layers, network input 2..64, each hidden
+width 32..512, output 1..16, and batch <=64 if any hidden width
+exceeds 256. The logical hidden scratch limit is 131072 binary64
+elements (1 MiB); panel scratch is at most 8192 elements (64 KiB).
+The hidden scratch bound is redundant under the current geometric
+limits but explicit for future policy changes. These are conservative
+engineering bounds inspired by E6c2, not proof of speedup at every
+intermediate dimension, activation, batch size or CPU with the same
+ISA. Odd batches and configurations outside the envelope fall back
+to E5. No name-based selection or per-operation duplicate kernel.
+The policy uses the same workspace bound for inference and training.
+
+Fixed private sample-major inference/training controls remain
+available independently of the public default. The existing engine
+benchmark adds --forward-path candidate and reports
+candidate_panel_rows (0 for E5). Explicit e5 and all benchmark
+oracles now use the fixed sample-major controls; the old default
+benchmark CLI still uses public execution. Candidate selection and
+scratch allocation are included in timed execution.
+Tests exercise SIMD-disabled selection, small/odd/large batches,
+input/output and hidden-width boundaries, shallow/deep networks
+and mixed-width layers. Compare candidate inference bitwise with
+fixed E5 and alternate eligible/ineligible training batches on an
+evolving snapshot, checking loss, parameters and optimizer moments
+bitwise. Tests are implemented, CI pending.
+Before enabling production selection, obtain focused local evidence
+for representative mixed/rectangular geometries, boundary batches,
+and the Xeon B64 training outlier; do not repeat the full E6c2
+campaign. The public default remains E5 until that evidence is
+reviewed. E6d still requires matched end-to-end fixed work, epochs,
+time-to-target and memory qualification.

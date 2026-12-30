@@ -98,6 +98,10 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
     layers.push_back({shape.outputs, NeuralActivation::Identity});
     const auto initial = neural_initialize_parameters(
         NeuralNetwork(shape.inputs, layers), selection.seed);
+    if (selection.forward_path == "candidate") {
+        const auto panel = Batch::candidate_packed_panel_rows(initial.network(), batch);
+        std::cerr << "candidate_panel_rows," << panel << '\n';
+    }
     std::vector<std::vector<double>> inputs(batch, std::vector<double>(shape.inputs));
     std::vector<std::vector<double>> targets(batch, std::vector<double>(shape.outputs));
     for (std::size_t n = 0; n < batch; ++n) {
@@ -138,12 +142,17 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
     // for the explicit E5 control. The original CLI keeps its old behavior.
     std::vector<std::vector<double>> reference_predictions;
     if (!selection.forward_path.empty() && selection.operation == "infer_batch")
-        reference_predictions = execution.infer_batch(inputs);
+        reference_predictions = Batch::infer_batch_sample_major(initial, inputs);
     std::vector<std::vector<double>> result;
     report("infer_batch", [&] {
-               result = experimental
-                   ? Batch::infer_batch_with_path(initial, inputs, path, selection.panel_rows)
-                   : execution.infer_batch(inputs);
+               if (selection.forward_path == "candidate")
+                   result = Batch::infer_batch_candidate(initial, inputs);
+               else if (experimental)
+                   result = Batch::infer_batch_with_path(initial, inputs, path, selection.panel_rows);
+               else if (selection.forward_path == "e5")
+                   result = Batch::infer_batch_sample_major(initial, inputs);
+               else
+                   result = execution.infer_batch(inputs);
                Bench::keep_alive(result);
            },
            [] {}, [&] {
@@ -198,16 +207,21 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
     std::vector<double> reference_parameters_step, reference_first, reference_second;
     if (!selection.forward_path.empty() && selection.operation == "train_step") {
         NeuralTrainingSession baseline(initial, options);
-        reference_loss = baseline.train_batch(inputs, targets);
+        reference_loss = Batch::TrainingAccess::train_batch_sample_major(baseline, inputs, targets);
         const auto checkpoint = baseline.export_checkpoint();
         reference_parameters_step = checkpoint.snapshot.values();
         reference_first = checkpoint.first_moment;
         reference_second = checkpoint.second_moment;
     }
     report("train_step", [&] {
-               loss = experimental
-                   ? Batch::TrainingAccess::train_batch(trainer, inputs, targets, path, selection.panel_rows)
-                   : trainer.train_batch(inputs, targets);
+               if (selection.forward_path == "candidate")
+                   loss = Batch::TrainingAccess::train_batch_candidate(trainer, inputs, targets);
+               else if (experimental)
+                   loss = Batch::TrainingAccess::train_batch(trainer, inputs, targets, path, selection.panel_rows);
+               else if (selection.forward_path == "e5")
+                   loss = Batch::TrainingAccess::train_batch_sample_major(trainer, inputs, targets);
+               else
+                   loss = trainer.train_batch(inputs, targets);
                Bench::keep_alive(loss);
            },
            [&] { trainer = NeuralTrainingSession(initial, options); },
@@ -346,10 +360,10 @@ int main(int argc, const char* argv[]) {
                 return [&selection, name] { selection.operation = name; };
             }));
         parsers.append(make_valued_argument_parser(
-            "", "forward-path", "Explicit E6 experiment: e5, direct, packed-pair",
+            "", "forward-path", "Explicit E6 experiment: e5, direct, packed-pair, candidate",
             [&selection](const String& value) -> VoidFunction {
                 const std::string name(value);
-                if (name != "e5" && name != "direct" && name != "packed-pair")
+                if (name != "e5" && name != "direct" && name != "packed-pair" && name != "candidate")
                     throw std::invalid_argument("unknown forward path");
                 return [&selection, name] { selection.forward_path = name; };
             }));

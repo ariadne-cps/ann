@@ -319,7 +319,7 @@ std::vector<double> infer(const NeuralParameterSnapshot& snapshot,
     return forward(snapshot, input, scratch);
 }
 
-std::vector<std::vector<double>> infer_batch(
+std::vector<std::vector<double>> Detail::infer_batch_sample_major(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs) {
     for (const auto& input: inputs)
@@ -332,6 +332,21 @@ std::vector<std::vector<double>> infer_batch(
     for (const auto& input: inputs)
         result.push_back(forward(snapshot, input, scratch));
     return result;
+}
+
+std::vector<std::vector<double>> infer_batch(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs) {
+    return Detail::infer_batch_sample_major(snapshot, inputs);
+}
+
+std::vector<std::vector<double>> Detail::infer_batch_candidate(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs) {
+    const auto panel = candidate_packed_panel_rows(snapshot.network(), inputs.size());
+    if (panel == 0u)
+        return infer_batch_sample_major(snapshot, inputs);
+    return infer_batch_with_path(snapshot, inputs, BatchAffinePath::PackedPair, panel);
 }
 
 std::vector<std::vector<double>> Detail::infer_batch_with_path(

@@ -75,6 +75,12 @@ struct BatchTrainingPath {
 
 /** @brief Private test/benchmark access; not installed as a public selector. */
 struct TrainingAccess {
+    static double train_batch_sample_major(NeuralTrainingSession& session,
+                              const std::vector<std::vector<double>>& inputs,
+                              const std::vector<std::vector<double>>& targets);
+    static double train_batch_candidate(NeuralTrainingSession& session,
+                              const std::vector<std::vector<double>>& inputs,
+                              const std::vector<std::vector<double>>& targets);
     static double train_batch(NeuralTrainingSession& session,
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets,

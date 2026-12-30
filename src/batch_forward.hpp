@@ -133,6 +133,54 @@ void forward_batch_layer(std::span<const double> weights,
     }
 }
 
+/** @brief Conservative E6c experimental whole-network policy.
+ *  Return the packed panel limit, or zero for sample-major E5.
+ *  Bounds derive from the measured E6c2 envelope; intermediate
+ *  widths, mixed geometries and activations still need qualification.
+ *  The explicit capability argument allows deterministic policy tests.
+ *  No production dispatch is enabled by this helper.
+ */
+inline std::size_t candidate_packed_panel_rows(const NeuralNetwork& network,
+                                               std::size_t samples,
+                                               bool simd_available) {
+    if (!simd_available || samples < 8u || samples > 256u || samples % 2u != 0u)
+        return 0u;
+    const auto& layers = network.layers();
+    if (layers.size() < 3u || layers.size() > 4u ||
+        network.input_dimension() < 2u || network.input_dimension() > 64u ||
+        network.output_dimension() > 16u)
+        return 0u;
+    std::size_t widths[2]{0u, 0u};
+    for (std::size_t i = 0; i + 1u < layers.size(); ++i) {
+        const auto width = layers[i].outputs;
+        if (width < 32u || width > 512u || (width > 256u && samples > 64u))
+            return 0u;
+        widths[i % 2u] = std::max(widths[i % 2u], width);
+    }
+    // Maximum logical hidden scratch observed in the E6c2 campaign:
+    // two 256-wide buffers at batch 256 (1 MiB in binary64).
+    constexpr std::size_t max_hidden_elements = 2u * 256u * 256u;
+    if (samples > max_hidden_elements / (widths[0] + widths[1]))
+        return 0u;
+    return 16u; // at most 64 KiB of packed weights in this envelope
+}
+
+inline std::size_t candidate_packed_panel_rows(const NeuralNetwork& network,
+                                               std::size_t samples) {
+    return candidate_packed_panel_rows(network, samples,
+        DenseKernel::neon_available || DenseKernel::avx_fma_available());
+}
+
+/** @brief Fixed E5 control independent of future production dispatch. */
+std::vector<std::vector<double>> infer_batch_sample_major(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs);
+
+/** @brief Exercise the E6c candidate selection without changing public defaults. */
+std::vector<std::vector<double>> infer_batch_candidate(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs);
+
 /** @brief Private explicit layer-batch inference path for tests and experiments.
  *  Direct means the layer-batch traversal with E5 kernels, not the public
  *  sample-major E5 baseline. No public backend selector is introduced.

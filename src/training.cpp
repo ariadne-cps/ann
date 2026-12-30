@@ -256,6 +256,23 @@ double NeuralTrainingSession::train_batch(
     return train_batch_impl(inputs, targets, nullptr);
 }
 
+double NeuralCpu::Detail::TrainingAccess::train_batch_sample_major(
+    NeuralTrainingSession& session,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets) {
+    return session.train_batch_impl(inputs, targets, nullptr);
+}
+
+double NeuralCpu::Detail::TrainingAccess::train_batch_candidate(
+    NeuralTrainingSession& session,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets) {
+    const auto panel = candidate_packed_panel_rows(session.snapshot_.network(), inputs.size());
+    if (panel == 0u)
+        return train_batch_sample_major(session, inputs, targets);
+    return train_batch(session, inputs, targets, BatchAffinePath::PackedPair, panel);
+}
+
 double NeuralCpu::Detail::TrainingAccess::train_batch(
     NeuralTrainingSession& session,
     const std::vector<std::vector<double>>& inputs,
