@@ -69,6 +69,17 @@ def main():
     if Path(cache_entries.get("CMAKE_HOME_DIRECTORY", "")).resolve() != source:
         parser.error("selected build directory does not belong to source-dir")
 
+    source_head = run(["git", "rev-parse", "HEAD"], source, check=False)
+    source_status = run(["git", "status", "--porcelain", "--untracked-files=no"],
+                        source, check=False)
+    source_submodules = run(["git", "submodule", "status"], source, check=False)
+    if source_head.returncode or source_status.returncode or source_submodules.returncode:
+        raise RuntimeError("could not identify source Git revision and submodule state")
+    if source_status.stdout.strip():
+        raise RuntimeError("source checkout has tracked modifications; use a clean checkout")
+    if any(line and line[0] in "+U" for line in source_submodules.stdout.splitlines()):
+        raise RuntimeError("source submodule checkouts do not match the superproject pins")
+
     env = os.environ.copy()
     if sys.platform == "darwin":
         env["DYLD_PRINT_LIBRARIES"] = "1"
@@ -138,6 +149,9 @@ def main():
     manifest = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "source_dir": str(source),
+        "source_git_head": source_head.stdout.strip(),
+        "source_git_status": source_status.stdout.strip(),
+        "source_submodules": source_submodules.stdout.strip(),
         "build_dir": str(build),
         "benchmark_executable": str(exe),
         "benchmark_executable_sha256": digest(exe),

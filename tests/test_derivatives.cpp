@@ -475,7 +475,40 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
     void test_native_kernel_dispatch() {
         namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
         check_affine_rows_candidate(Kernel::affine_rows_native);
-
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+        // The measured Xeon crossover is between widths three and four.
+        if (Kernel::avx_fma_available()) {
+            ARIADNE_TESTING_PROVE(
+                Kernel::select_reverse_row<false>(0u) == &Kernel::reverse_row_scalar<false>);
+            ARIADNE_TESTING_PROVE(
+                Kernel::select_reverse_row<true>(0u) == &Kernel::reverse_row_scalar<true>);
+            for (std::size_t width: {1u, 2u, 3u}) {
+                ARIADNE_TESTING_PROVE(
+                    Kernel::select_reverse_row<false>(width) ==
+                    &Kernel::Detail::reverse_row_scalar_fma_impl<false>);
+                ARIADNE_TESTING_PROVE(
+                    Kernel::select_reverse_row<true>(width) ==
+                    &Kernel::Detail::reverse_row_scalar_fma_impl<true>);
+            }
+            for (std::size_t width: {4u, 5u, 6u, 7u, 8u}) {
+                ARIADNE_TESTING_PROVE(
+                    Kernel::select_reverse_row<false>(width) ==
+                    &Kernel::Detail::reverse_row_avx_fma_impl<false>);
+                ARIADNE_TESTING_PROVE(
+                    Kernel::select_reverse_row<true>(width) ==
+                    &Kernel::Detail::reverse_row_avx_fma_impl<true>);
+            }
+        } else {
+            for (std::size_t width: {0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u}) {
+                ARIADNE_TESTING_PROVE(
+                    Kernel::select_reverse_row<false>(width) ==
+                    &Kernel::reverse_row_scalar<false>);
+                ARIADNE_TESTING_PROVE(
+                    Kernel::select_reverse_row<true>(width) ==
+                    &Kernel::reverse_row_scalar<true>);
+            }
+        }
+#endif
         const double eps = std::ldexp(1.0, -27);
         const std::vector<double> data{0.0, -0.0, 1.0 + eps, -1.0,
                                        std::numeric_limits<double>::denorm_min(), 0.375};

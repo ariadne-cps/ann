@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | ARM64 and x86 tracks active in parallel; scalar-target forward control now enforces 1–3 outputs and is bitwise-tested; ARM shared-library inspection and targeted x86 widths pending |
+| E5 | Portable and SIMD microkernels | Targeted x86 evidence supports reverse crossover 4; this increment changes the dispatch and adds selector tests. ARM loaded-library instruction evidence is positive but source pins need recapture. CI and matched x86 E3/E5 engine qualification remain pending |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -3260,16 +3260,22 @@ macOS ARM AppleClang, Windows x86/ARM MSVC, sanitizers and coverage.
 Format was not returned as a check. This restores the functional
 baseline after the scalar-target forward contract test.
 
-Clarify actual production state to avoid prematurely treating the
-measured x86 candidate policy as integrated. Current x86 reverse
-selection remains scalar below width 4 and packed AVX+FMA from width 4.
-Current x86 forward selection remains scalar below four outputs and
-packed AVX+FMA for four or more. The proposed scalar hardware-FMA
-reverse below width 8 and scalar-target forward for one to three
-outputs are not yet production selections. First run the targeted
-missing x86 widths 2,4,5,6,7 using the existing collector's --widths
-option. Then integrate the evidence-backed x86 dispatch in a separate
-commit and perform matched E3/E5 engine qualification on the Xeon.
+Clarify the actual source state at this parent. The x86 reverse
+selector uses scalar hardware FMA for widths 1..7 and packed AVX+FMA
+from width 8. The forward path enters the guarded AVX+FMA target
+implementation for every non-empty output: its packed loop handles
+complete groups of four and its scalar tail handles one to three
+outputs. The scalar-target wrapper exposes and tests that tail; the
+dedicated scalar-FMA benchmark variant remains a separate control.
+
+The targeted x86 width campaign (2,4,5,6,7) is now complete. Its
+results support moving the reverse crossover to width 4, in a separate
+implementation commit. The matched E3/E5 engine comparison must then
+be repeated on the Xeon. The ARM64 loaded-library inspection is also
+complete, but its manifest lacks source Git HEAD and submodule pins;
+extend the inspector and repeat only the provenance probe, not the
+already-positive ARM timing campaign. E6 remains blocked until both
+architecture end-to-end gates close. No benchmark execution in CI.
 
 In parallel, ARM work continues: inspect the actual loaded
 libariadne-ann shared libraries and disassemble them on the M2 Ultra
@@ -3286,3 +3292,66 @@ Do not introduce a thread-count-dependent SIMD threshold: thread
 parallelism and per-row SIMD dispatch remain separate axes. E6 stays
 blocked until both ARM64 and x86-64 E5 end-to-end gates close.
 No benchmark execution in CI.
+
+
+### E5e3e targeted x86 crossover and ARM64 library evidence (2026-12-30)
+
+Archives: x86 \`ann-e5-x86-fma-widths-2-7.tar.gz\`, SHA-256
+\`6fcd77fe093cfde8509566bc4fdaabcb0c1d69010c9a2a6845974208e67698e3\`;
+ARM \`ann-e5-library-arm64.tar.gz\`, SHA-256
+\`34fbb882ae814e69ba69b9398b915365f722d6e2cef2999245eee4aefe8bfb8a\`.
+
+The x86 campaign used checkout \`6c7f497edede7edd9ee34214c8b96c3ad696871c\`,
+Release \`-O3 -DNDEBUG\`, GCC 13.3.0, CMake 3.28.3 and an Intel Xeon
+W-2155. Executable SHA-256:
+\`69fcb00689b330905c7057ef14b076ee7ccd6130fbf10ecb864d4316ae874bba\`.
+Collector SHA-256:
+\`0fffa0c786a0cf9de5e0f18cea064d2cb19139b3abc96572aaa18b6a0046d05f\`.
+Disassembly SHA-256:
+\`4ef96b9c130d5ad3c2cc2fc08194494cd865c0483bad2a839855918db65f7d03\`.
+All 459 processes completed (nine preflights, 450 measurements), six
+balanced rounds, widths 2,4,5,6,7, forward outputs 1..4, three
+variants; 11 samples, five warmups, one worker.
+
+At width 2 scalar-FMA beats AVX-FMA: median paired scalar-FMA/AVX-FMA
+ratios 0.945 (reverse write) and 0.933 (accumulate). At widths 4..7,
+AVX-FMA/scalar-FMA median speedups are:
+
+| Width | Reverse write | Reverse accumulate |
+|---:|---:|---:|
+| 4 | 1.30x | 1.73x |
+| 5 | 1.16x | 1.50x |
+| 6 | 1.31x | 1.41x |
+| 7 | 1.22x | 1.32x |
+
+Together with E5e3c (scalar-FMA wins at widths 1,3; AVX-FMA wins
+from width 8), this supports a width-4 crossover on this Xeon/GCC
+build. This increment selects scalar hardware FMA for widths 1..3
+and packed AVX+FMA from width 4, after AVX/FMA/OS detection. Scalar
+fallback remains for unsupported CPUs/toolchains. Tests assert both
+write and accumulate selector pointers around widths 0..8.
+
+Forward evidence does not justify another dispatch threshold.
+Dedicated scalar-FMA versus the AVX-target candidate (scalar tail for
+1..3 outputs, packed for 4) has median ratios/wins over 30 paired
+width/round cases: output 1, 0.811 and 28/30; output 2, 0.979 and
+17/30; output 3, 1.034 and 11/30; output 4, 1.609 and 0/30.
+Lower ratios favor scalar-FMA. Keep the current forward path unchanged.
+
+ARM E3 loaded library SHA-256
+\`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507\`,
+disassembly SHA-256
+\`3f15c5b37fafed1c404250c09a02f16c948d0a42a2456103f375e25b1ed50f0b\`;
+expected NEON instructions absent. E5 loaded library SHA-256
+\`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4\`,
+disassembly SHA-256
+\`c2f7fcc3662332e5409fb45fe74e85b4e1761ddbfd2bc1183a1752fb6ed48cbd\`;
+\`fmla.2d\`, \`fmul.2d\` and \`facge\` present. Both probes succeeded and
+loaded libraries from the selected build trees. Source HEAD/submodule
+pins were not captured; repeat only inspector after extending it.
+
+Parent \`6c7f497edede7edd9ee34214c8b96c3ad696871c\` has 18 returned CI
+checks successful; Format was not returned. Remaining E5 gates: CI for
+this increment, source-pinned ARM library inspection, and matched
+x86 E3/E5 engine campaign plus loaded-library inspection. Do not start
+E6 before both architecture end-to-end gates close. No benchmarks in CI.

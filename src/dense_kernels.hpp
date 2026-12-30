@@ -677,9 +677,9 @@ using ReverseRowKernel = void (*)(std::span<const double>, std::span<const doubl
 /** @brief Select a checked reverse kernel once per layer.
  *
  *  ARM64 uses NEON for at least two input features. GCC/Clang x86-64
- *  uses scalar hardware FMA below width 8 and packed AVX+FMA from
- *  width 8, after CPU and OS feature detection. The x86 crossover is
- *  provisional to the measured Xeon W-2155.
+ *  uses scalar hardware FMA below width 4 and packed AVX+FMA from
+ *  width 4, after CPU and OS feature detection. The x86 crossover is
+ *  measured on the Xeon W-2155/GCC 13 build.
  *  The x86 selector returns the target-specific implementation only
  *  after checking availability; callers must not cache the pointer
  *  beyond this operation. This avoids repeated feature detection for
@@ -693,7 +693,7 @@ inline ReverseRowKernel<Accumulate> select_reverse_row(std::size_t width) {
         return &reverse_row_neon<Accumulate>;
 #elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
     if (avx_fma_available()) {
-        if (width >= 8u)
+        if (width >= 4u)
             return &Detail::reverse_row_avx_fma_impl<Accumulate>;
         if (width >= 1u)
             return &Detail::reverse_row_scalar_fma_impl<Accumulate>;
