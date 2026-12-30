@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | Architecture/design and literature review started; E6a packed affine-panel microbenchmark and strict-arithmetic candidate are next; no production dispatch change yet |
+| E6 | Cache blocking, packing and shape dispatch | E6a1 bounded packing and checked portable/NEON/AVX candidates implemented with E5 oracle tests; CI pending; E6a2 benchmark and host collector next |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -3788,3 +3788,39 @@ These methods are references for ANN-specific adaptations, not
 claims of BLAS semantic equivalence or copied implementation code.
 Citations must also appear in Doxygen at each actual implementation
 site when the corresponding method is implemented.
+
+
+### E6a1 checked packed affine candidates (2026-12-30)
+
+Parent `495bbf81ee0c25124f35adeaec8abed69d9ce8ce`: all 18 returned CI checks successful.
+Private `src/packed_affine.hpp` implements a caller-owned feature-major
+panel, checked size and range validation, a portable four-accumulator
+oracle, two-lane NEON and guarded four-lane AVX+FMA microtiles.
+The packed kernels reuse the original E5 finite-mask helpers and
+preserve bias-first increasing-feature checked FMA, including fringe
+rows. The scalar tail retains the original panel stride. No runtime
+production dispatch, API, training or dependency change is made.
+The existing E5 bitwise/overflow oracle exercises both packed entry
+points, plus panel-offset, repeated-sample and invalid-span tests.
+Packing is a pure permutation; no allocation inside the kernels.
+The implementation references Goto and BLIS as related work;
+it does not claim to implement GEMMFIP fused packing.
+
+E6a2 must provide the isolated Release benchmark and collector before
+any maintainer timing. Compare full-layer E5 direct execution, not
+artificially panel-truncated E5 calls, against packed execution with
+bounded scratch, including packing cost. Separate already-packed
+microkernel and packing-only diagnostic measurements. Include odd
+dimensions and disassembly, exact binary identity and local-only
+paired trials. No benchmark execution in CI.
+
+Temporary ARM64 host (maintainer-reported System Information):
+MacBook Air Mac15,13, model number Z1JC000ENT/A, Apple M3,
+8 CPU cores (4 performance + 4 efficiency), 24 GB unified memory,
+10 integrated Apple M3 GPU cores, Metal 4. Fanless host.
+The collector must automatically capture actual model, CPU, GPU,
+memory, Metal support, compiler, AC/battery and Low Power Mode,
+and thermal/energy observations before and after the campaign;
+avoid collecting serial numbers and hardware UUIDs. Keep M3 and
+M2 Ultra performance baselines separate. No GPU backend or
+threading changes in E6a1. CI and performance evidence pending.

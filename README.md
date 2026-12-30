@@ -523,3 +523,13 @@ bias-first, increasing-feature checked-FMA sequence, use bounded
 scratch, and keep direct E5 kernels as fallback until host-local
 measurements justify shape dispatch. No external CPU backend, JIT,
 fast-math or threading is introduced in E6; threading remains E8.
+
+### E6a1 candidate status
+
+Experimental packed affine panels now have portable, NEON and guarded
+AVX+FMA candidates and E5 oracle tests. Production dispatch is unchanged.
+The local benchmark collector is the next increment; do not time yet.
+Temporary ARM64 reference: MacBook Air Mac15,13 (Z1JC000ENT/A),
+Apple M3, 8 CPU cores (4P+4E), 10 GPU cores, 24 GB unified memory,
+Metal 4. Keep M3 results separate from M2 Ultra and record power and
+thermal conditions automatically.

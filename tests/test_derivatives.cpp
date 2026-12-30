@@ -38,6 +38,7 @@
 #include "ariadne-ann.hpp"
 #include "ariadne-testing.hpp"
 #include "../src/dense_kernels.hpp"
+#include "../src/packed_affine.hpp"
 
 using namespace Ariadne;
 
@@ -573,6 +574,59 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                 std::invalid_argument, Kernel::affine_rows_avx_fma({}, {}, {}, {}));
     }
 
+    void test_packed_affine_candidates() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        using Function = void (*)(std::span<const double>, std::span<const double>,
+                                  std::span<const double>, std::span<double>);
+        // Reuse the complete E5 bitwise, fused-rounding and overflow oracle.
+        check_affine_rows_candidate(+[](std::span<const double> w,
+                                       std::span<const double> x,
+                                       std::span<const double> b,
+                                       std::span<double> y) {
+            std::vector<double> scratch(Kernel::packed_affine_elements(x.size(), b.size()));
+            Kernel::pack_affine_panel(w, x.size(), b.size(), 0u, b.size(), scratch);
+            Kernel::affine_panel_packed_scalar(scratch, x, b, y);
+        });
+        check_affine_rows_candidate(+[](std::span<const double> w,
+                                       std::span<const double> x,
+                                       std::span<const double> b,
+                                       std::span<double> y) {
+            std::vector<double> scratch(Kernel::packed_affine_elements(x.size(), b.size()));
+            Kernel::pack_affine_panel(w, x.size(), b.size(), 0u, b.size(), scratch);
+            Kernel::affine_panel_packed_candidate(scratch, x, b, y);
+        });
+
+        const std::vector<double> weights{1., 2., 3., 4., 5., 6., 7., 8., 9., 10.};
+        const std::vector<double> biases{0., 1., 2., 3., 4.};
+        std::vector<double> scratch(6u);
+        Kernel::pack_affine_panel(weights, 2u, 5u, 1u, 3u, scratch);
+        const std::vector<double> expected_pack{3., 5., 7., 4., 6., 8.};
+        for (std::size_t j = 0; j < scratch.size(); ++j)
+            ARIADNE_TESTING_EXPECT_EQUAL(scratch[j], expected_pack[j]);
+        for (Function compute: {&Kernel::affine_panel_packed_scalar,
+                                &Kernel::affine_panel_packed_candidate}) {
+            for (double value: {-1., 0., 1., 2.}) {
+                const std::vector<double> input{value, -value};
+                std::vector<double> actual(3u), expected(3u);
+                Kernel::affine_rows_native(std::span<const double>(weights).subspan(2u, 6u),
+                    input, std::span<const double>(biases).subspan(1u, 3u), expected);
+                compute(scratch, input, std::span<const double>(biases).subspan(1u, 3u), actual);
+                for (std::size_t j = 0; j < actual.size(); ++j)
+                    ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual[j]),
+                                                 std::bit_cast<std::uint64_t>(expected[j]));
+            }
+        }
+        std::vector<double> output(3u);
+        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+            Kernel::pack_affine_panel(weights, 2u, 5u, 4u, 3u, scratch));
+        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+            Kernel::pack_affine_panel(weights, 2u, 5u, 1u, 2u, scratch));
+        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+            Kernel::affine_panel_packed_candidate(scratch, {}, biases, output));
+        ARIADNE_TESTING_EXPECT_THROWS(std::length_error,
+            Kernel::packed_affine_elements(std::numeric_limits<std::size_t>::max(), 2u));
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -686,6 +740,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_neon_reverse_tile);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_avx_fma_reverse_tile);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_independent_forward_accumulators);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_packed_affine_candidates);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
