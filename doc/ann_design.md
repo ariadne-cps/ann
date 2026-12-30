@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6a1 CI 18/18 green; E6a2 full-layer benchmark and local collector implemented, CI and measured evidence pending; production dispatch unchanged |
+| E6 | Cache blocking, packing and shape dispatch | E6a1/E6a2 functional CI 18/18 green; E6a3a M3 and Xeon baseline campaigns complete; register-blocked candidate E6a3b next; no production dispatch change |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -3865,3 +3865,127 @@ remains a separate reference from M2 Ultra. Run the default local
 campaign on each target host after functional CI is qualified,
 with stable power settings. Do not compare absolute timings across
 hosts. No measured improvement or dispatch threshold is claimed.
+
+
+### E6a3a matched local M3 and Xeon results (2026-12-30)
+
+Both local archives were independently read and validated:
+
+- M3: `ann-e6a2-packed-m3.tar.gz`, SHA-256
+  `c03869e9eddf234ce0e032d39fb3be46c345e3fb8704883a4c5619ab8aec20d8`.
+- Xeon: `ann-e6a2-packed-x86.tar(1).gz`, SHA-256
+  `9c3ddcea473b758eaccf703649c05779e5b346580d9a0faf2784c7c3d7c7990d`.
+  Its internal directory is named ann-e6a2-packed-m3, but the
+  manifest, Linux executable path, CPU identity, compiler and AVX
+  disassembly establish that this is the x86 campaign, not an M3 duplicate.
+
+Both manifests identify checkout `3d467a3d536f7ee86f3365db53c2e6207254a52f`
+(18/18 successful CI checks), the same five initialized matching
+submodule pins, -O3 -DNDEBUG, and no global x86 ISA options.
+M3 is AppleClang 21.0.0, arm64, NEON; Xeon W-2155 is Ubuntu GCC
+13.3.0, CMake 3.28.3, x86_64, AVX+FMA. The executable SHA-256
+recorded in each manifest is respectively
+`bf5e9b31914a5cc64059b856bac2f59a5bc8e1cbfac51571784ddbf74e8fefec`
+and `955bb1995e0b73103fe67506189460a5aaaa1b40748512e9d95a29caadc65fca`.
+These executable identities are manifest records; the executable
+binaries are not included. Both disassembly hashes were independently
+recomputed and matched:
+M3 `40be55b15c10fe83754ee78d594092fe12fb8e7e40e3da4d86a053a46f0fd582`,
+Xeon `f291e5cd5183e11b749c651454f203633f4fc02a78e908063e960a629197c546`.
+
+Each archive contains 868 completed launches (4 preflight, 864
+measured), 54 shape/batch/panel combinations, four rounds, four modes.
+All return codes are zero. Every CSV was checked against its command,
+scope, timing distribution, samples, warmups, workers and scratch
+size; every stderr against its candidate marker. The measured case
+sets are complete without duplicates. There are 216 matched
+full-layer direct/packed comparisons per host, excluding preflight
+and first-panel diagnostic timings. Each launch provides seven-sample
+summary statistics, not individual sample times.
+
+Ratios below are medians of matched direct_time / packed_time within
+the same host, case and round. Greater than one favors packing.
+No absolute cross-host timing comparison is made.
+
+| Batch | M3 median ratio | M3 packed wins | Xeon median ratio | Xeon packed wins |
+|---|---:|---:|---:|---:|
+| 1 | 0.4146 | 0/72 | 0.3397 | 0/72 |
+| 16 | 0.6895 | 5/72 | 0.9189 | 17/72 |
+| 64 | 0.7070 | 8/72 | 0.9971 | 34/72 |
+| All | 0.6477 | 13/216 | 0.8875 | 51/216 |
+
+M3: four of 54 case medians favor packed, but only two win all four
+rounds (2 input / 1 output, batches 16 and 64: 1.225x and 1.232x).
+The other two are within 0.6% of parity and have mixed results.
+All four wide shapes (127x129, 128x128, 256x256, 512x512)
+lose for every tested batch, panel and round. Their best batch-64
+median ratios across tested panels are 0.695, 0.719, 0.666, 0.626.
+M3 round medians are 0.6552, 0.6480, 0.6495, 0.6381.
+
+Xeon: 13 of 54 case medians favor packed; ten cases win all four
+rounds. The strongest wide-layer result is 512x512, where packing
+wins consistently at batch 16 with panel widths 4 and 16 and
+batch 64 with panel widths 4, 16 and 64.
+
+| Inputs x outputs | Batch | Panel | Xeon median ratio | Wins |
+|---|---:|---:|---:|---:|
+| 4x64 | 64 | 64 | 1.1317 | 4/4 |
+| 7x9 | 16 | 9 | 1.0327 | 4/4 |
+| 7x9 | 64 | 9 | 1.1525 | 4/4 |
+| 127x129 | 64 | 16 | 1.0129 | 4/4 |
+| 128x128 | 64 | 16 | 1.0760 | 4/4 |
+| 512x512 | 16 | 4 | 1.2853 | 4/4 |
+| 512x512 | 16 | 16 | 1.2833 | 4/4 |
+| 512x512 | 64 | 4 | 1.3788 | 4/4 |
+| 512x512 | 64 | 16 | 1.2002 | 4/4 |
+| 512x512 | 64 | 64 | 1.1425 | 4/4 |
+
+At 512x512 batch 64 panel 4, separate timing medians are 7.234 ms
+direct and 5.509 ms packed; paired ratios 1.2530, 1.4291, 1.3735,
+1.3841. The 1.3788x median paired ratio is not the ratio of separate
+medians. All 256x256 case medians are below parity. No batch-1 win.
+Xeon round medians 0.8887, 0.8723, 0.8914, 0.8811.
+
+Maximum packed scratch is 262144 bytes on each host. At batch 64,
+panel 16, first-panel pack-only / compute-only median ratios at
+128x128, 256x256, 512x512 are 1.18%, 1.14%, 0.98% (M3) and
+4.67%, 4.47%, 4.20% (Xeon). These are diagnostic ratios, not a
+full-layer decomposition; packing alone is not demonstrated to
+explain the compute regression.
+
+M3 disassembly identifies the packed NEON feature loop with fmla,
+facge and finite-mask reduction/exception branch. Xeon actual packed
+AVX symbol at 0x8180 has feature loop at 0x81e0: vbroadcastsd,
+memory-operand vfmadd231pd (YMM), vandnpd, vcmple_oqpd,
+vmovmskpd, compare with 0xf and exception branch before the
+feature-loop back edge. Its scalar fringe also checks finiteness.
+SIMD and intermediate checks are present in the measured executable
+disassemblies; this does not prove a specific microarchitectural cause.
+
+M3 hardware identity confirms Mac15,13, Z1JC000ENT/A, 24 GB, 4P+4E,
+10 integrated GPU cores. AC power, 100% battery, lowpowermode 0 at
+both endpoints; pmset reports no recorded thermal/performance warning,
+not constant temperature or clock frequency. Metal 4 is maintainer
+reported; the filtered profile omitted it. Xeon governor schedutil
+before and after; power-supply field empty, no thermal series or
+fixed-frequency evidence. The GPU identified by lspci is Quadro P1000
+but GPU compute is not used in this campaign. Do not repeat either
+baseline merely to obtain missing metadata.
+
+Decision: keep E5 production dispatch on both hosts for now. Reject
+the first packed NEON candidate for wide ARM64 layers. The first
+AVX+FMA candidate is promising at large/batched shapes (especially
+512x512), not a universal improvement. Do not extrapolate a threshold
+from seven shapes or transfer thresholds across hosts. E6a3b will
+investigate a register-blocked microtile with multiple independent
+accumulators (output vectors and/or sample vectors), retaining the
+bias-first increasing-feature FMA order and finite check at every
+feature. One shared packed layout and arithmetic contract, bounded
+scratch, no horizontal floating-point reduction or deferred checking.
+Include an un-packed batch-blocked control if needed to separate
+packing locality from independent-accumulator throughput. Compare
+the new variant with both existing candidates in paired runs,
+including original E5 full-layer work, tails and actual disassembly.
+E6b remains gated on a justified candidate; E6c derives shape
+selection only after evidence. No GPU backend or threading change.
+No repeat of the unchanged E6a2 campaigns is required.
