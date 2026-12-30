@@ -39,6 +39,25 @@ def read_cmake_cache(path):
     return entries
 
 
+def read_cmake_compiler_id(build, compiler):
+    """Use CMake's generated compiler record, not the driver's banner."""
+    compiler_path = Path(compiler).resolve()
+    identities = set()
+    for record in (build / "CMakeFiles").glob("*/CMakeCXXCompiler.cmake"):
+        values = {}
+        for line in record.read_text(errors="replace").splitlines():
+            line = line.strip()
+            for key in ("CMAKE_CXX_COMPILER", "CMAKE_CXX_COMPILER_ID"):
+                prefix = 'set(' + key + ' "'
+                if line.startswith(prefix) and line.endswith('")'):
+                    values[key] = line[len(prefix):-2]
+        if (values.get("CMAKE_CXX_COMPILER")
+                and Path(values["CMAKE_CXX_COMPILER"]).resolve() == compiler_path
+                and values.get("CMAKE_CXX_COMPILER_ID")):
+            identities.add(values["CMAKE_CXX_COMPILER_ID"])
+    return next(iter(identities)) if len(identities) == 1 else ""
+
+
 def verify_csv(path, mode, width, outputs, iterations, warmups, samples):
     if mode == "forward-group":
         operations = (f"affine_group{outputs}",)
@@ -101,9 +120,11 @@ def main():
     compiler = entries.get("CMAKE_CXX_COMPILER")
     if not compiler:
         parser.error("compiler identity missing from CMake cache")
+    compiler_id = read_cmake_compiler_id(build, compiler)
+    if compiler_id not in ("GNU", "Clang", "AppleClang"):
+        parser.error("GCC or Clang required; CMake compiler ID: "
+                     + (compiler_id or "missing or ambiguous"))
     compiler_version = capture([compiler, "--version"], root)
-    if not any(token in compiler_version.lower() for token in ("clang", "gcc", "g++")):
-        parser.error("GCC or Clang compiler identity required")
     commands = [entry for entry in json.loads(compilation.read_text())
                 if Path(entry["file"]).resolve().parent in (root / "src", root / "benchmarks")]
     if not any(Path(entry["file"]).name == "benchmark_dense_kernels.cpp" for entry in commands):
@@ -137,6 +158,7 @@ def main():
             if k.startswith(("CMAKE_CXX_", "CMAKE_EXE_LINKER_FLAGS",
                              "CMAKE_SHARED_LINKER_FLAGS", "CMAKE_OSX_"))
             or k in ("CMAKE_BUILD_TYPE", "CMAKE_GENERATOR")},
+        "compiler_id": compiler_id,
         "compiler_version": compiler_version,
         "system": platform.system(),
         "release": platform.release(),
