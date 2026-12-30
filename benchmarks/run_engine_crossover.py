@@ -75,10 +75,18 @@ def verify(csv_path, stderr_path, shape, batch, operation, mode, panel, samples,
     candidate_panel = None
     if mode == "candidate":
         expected_panel = dict(FOCUSED_BATCHES[shape])[batch]
-        for key, value in (("candidate_simd_available", "1"),
-                           ("candidate_panel_rows", str(expected_panel))):
-            if [line.split(",", 1)[1] for line in lines if line.startswith(key + ",")] != [value]:
-                raise RuntimeError(f"Missing or mismatched {key}: {stderr_path}")
+        simd = [line.split(",", 1)[1] for line in lines
+                if line.startswith("candidate_simd_available,")]
+        # Older binaries may print boolalpha depending on stream state.
+        # Neither textual nor numeric false qualifies a SIMD campaign.
+        if simd in (["0"], ["false"]):
+            raise RuntimeError(f"NEON or AVX/FMA unavailable in benchmark: {stderr_path}")
+        if simd not in (["1"], ["true"]):
+            raise RuntimeError(f"Expected one true candidate_simd_available marker, got {simd!r}: {stderr_path}")
+        panels = [line.split(",", 1)[1] for line in lines
+                  if line.startswith("candidate_panel_rows,")]
+        if panels != [str(expected_panel)]:
+            raise RuntimeError(f"Expected candidate_panel_rows={expected_panel}, got {panels!r}: {stderr_path}")
         candidate_panel = expected_panel
     rss = [line.split(",", 1)[1] for line in lines if line.startswith("process_peak_rss_bytes,")]
     if len(rss) != 1 or (rss[0] != "unavailable" and int(rss[0]) <= 0):

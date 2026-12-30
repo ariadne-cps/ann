@@ -106,7 +106,7 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         std::cerr << "candidate_panel_rows," << panel << '\n'
                   << "candidate_simd_available,"
                   << (NeuralCpu::DenseKernel::neon_available ||
-                      NeuralCpu::DenseKernel::avx_fma_available()) << '\n';
+                      NeuralCpu::DenseKernel::avx_fma_available() ? "1" : "0") << '\n';
     }
     std::vector<std::vector<double>> inputs(batch, std::vector<double>(shape.inputs));
     std::vector<std::vector<double>> targets(batch, std::vector<double>(shape.outputs));
