@@ -635,7 +635,7 @@ class TestTraining : public Testing::ContextFixture {
                                         {65u, NeuralActivation::Relu},
                                         {9u, NeuralActivation::Identity}});
         const auto initial = neural_initialize_parameters(network, 123u);
-        const auto compare = [](const std::vector<double>& actual,
+        const auto compare = [this](const std::vector<double>& actual,
                                 const std::vector<double>& expected) {
             ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
             for (std::size_t i = 0; i < expected.size(); ++i)
