@@ -3045,3 +3045,124 @@ The current main fix d822fba has all 18 available CI checks green.
 This commit adds only the local collector and documentation; no
 engine code changes and no performance claims. Format remains
 unreported.
+
+### E5e3c x86 scalar-FMA control results (2026-12-30)
+
+Maintainer archive ann-e5-x86-fma-control.tar.gz SHA-256
+008f8db420416abde7d106e8e50b9e3a5f4e150445c2b44d0e836680fa095ad9.
+Manifest checkout fee9193dc85834bffc29d76e160cd543df508999;
+CMake compiler ID GNU, compiler /usr/bin/c++, Ubuntu GCC 13.3.0-6ubuntu2~24.04.2,
+CMake 3.28.3, Release -O3 -DNDEBUG, Unix Makefiles, no global CXX or
+linker ISA flags. Host Intel Xeon W-2155, 10 cores/20 threads, Linux
+7.0.0-43-generic; CPU flags include AVX and FMA. The executable,
+collector, CMake cache, compile_commands and disassembly hashes are
+recorded in manifest. Disassembly tool GNU objdump 2.42. Manifest
+campaign_complete=true; all 630 measured and nine preflight processes
+completed with return code zero. 630 measured processes: six balanced
+permutations x seven feature widths (1,3,8,16,31,64,127) x three
+reverse variants (scalar, scalar-fma, avx-fma) and four forward output
+counts (1..4) x three variants. Each reverse process reports affine
+control, reverse write and reverse accumulate. 11 samples, five
+warmups, 8192 iterations at widths <=16 and 4096 otherwise. Preflight
+excluded. Six launch-order permutations balance each variant's
+position. Campaign elapsed approximately 22.6 seconds; short runtime
+is expected for this small, bounded microkernel workload, not evidence
+that the script skipped execution. Independently inspect all run
+records: 639 completed, 639 zero exit codes, 630 measured, nine
+preflight, all six CSV rows/operations per configured case complete,
+all candidate stderr markers present and all timing fields finite.
+
+Use median of six paired per-trial ratios, scalar time / candidate
+time, within each width/operation/output-count; values above one
+favor candidate. Pooled median across widths and paired trials:
+
+| Workload | Scalar FMA / scalar speedup | AVX+FMA / scalar speedup | AVX+FMA / scalar-FMA speedup |
+|---|---:|---:|---:|
+| Reverse write | 2.596x | 4.559x | 1.703x |
+| Reverse accumulate | 3.063x | 5.539x | 1.796x |
+| Forward, 1 output | 1.381x | 1.714x | 1.242x |
+| Forward, 2 outputs | 1.483x | 1.911x | 1.288x |
+| Forward, 3 outputs | 1.317x | 1.923x | 1.460x |
+| Forward, 4 outputs | 1.367x | 4.614x | 3.376x |
+
+Reverse per-width medians, again scalar/candidate:
+| Width | Reverse write scalar-FMA | Reverse write AVX+FMA | Reverse accumulate scalar-FMA | Reverse accumulate AVX+FMA |
+|---:|---:|---:|---:|---:|
+| 1 | 1.30x | 0.85x | 1.43x | 1.04x |
+| 3 | 1.82x | 1.30x | 1.94x | 1.60x |
+| 8 | 2.34x | 2.97x | 2.44x | 3.63x |
+| 16 | 2.60x | 4.56x | 3.06x | 5.54x |
+| 31 | 3.09x | 5.51x | 3.16x | 5.99x |
+| 64 | 3.21x | 7.50x | 3.34x | 8.41x |
+| 127 | 3.11x | 8.41x | 3.27x | 8.43x |
+
+Scalar-FMA beats the scalar baseline in all 42 paired cases for each
+reverse operation. AVX+FMA beats scalar-FMA at widths 8,16,31,64,127
+for both operations, but loses to scalar-FMA at widths 1 and 3. Widths
+2 and 4..7 are not in this targeted FMA-control campaign; do not
+pretend an exact crossover has been measured there. Conservative
+candidate policy for subsequent end-to-end validation: scalar hardware
+FMA below width 8, AVX+FMA from width 8. Keep scalar for unavailable
+ISA/compiler. This is a provisional Xeon W-2155/GCC result, not a
+universal x86 microarchitecture threshold.
+
+Forward scalar-FMA beats baseline in 36/42 paired cases at each
+output count. Pooled medians are 1.317..1.483x; it is consistently
+helpful at measured widths through 64 but approximately neutral or
+slightly slower at width 127 (medians: 0.957, 0.983, 0.976, 0.986
+for output counts 1..4). Forward AVX target candidate beats baseline
+38/42 pairs for one output and 42/42 for two, three and four outputs.
+At output count four, packed AVX is the actual four-lane vector path
+and its speedup grows from 1.74x at width 1 to 5.99x at width 127.
+For output counts one through three, however, the disassembly shows
+the AVX target function branches around the packed loop and executes
+its scalar remainder, compiled in the AVX+FMA target context. These
+1.7..1.9x aggregate improvements are scalar hardware-FMA/codegen
+effects, not four-lane SIMD. Do not attribute them to vector width.
+Scalar-FMA vs scalar is the clean comparison for the explicit
+scalar control; the optimized AVX-target scalar tail is a separate
+code-generation observation worth factoring into a dedicated
+scalar-target implementation before production selection.
+
+Disassembly directly confirms the mechanism. Baseline
+reverse_row_scalar<false> at 0x17270 and reverse_row_scalar<true>
+at 0x173a0 call fma@plt inside the feature loop (e.g. 0x172df).
+The scalar-FMA target implementation emits scalar vfmadd132sd
+(e.g. 0x8ff8, 0x91db) and no fma@plt in the hot arithmetic loop.
+Packed reverse AVX+FMA has separate vmulpd, finite check, then
+packed vfmadd instructions and subsequent finite checks. The
+forward AVX target implementation checks output count at 0x183ae;
+counts <=3 branch to the scalar tail, while groups of four execute
+vinsertf128, vfmadd231pd and vector finite-mask checks. This
+distinguishes scalar FMA from packed SIMD in the measured executable.
+
+Within-process relative MAD median across rows is 0.089%; median
+between-launch max/min range across paired cases is 3.459%, with
+maximum 57.50% (forward AVX target, width 16, one output, one slow
+launch). Retain every launch; six permutations and paired ratios
+reduce order bias but do not eliminate host noise. Do not delete the
+slow launch or infer its cause.
+
+E5e3c scalar-FMA measurement is complete. It validates that the
+previous speedups were partly due to replacing libm fma@plt calls,
+not solely SIMD. For the next dispatch increment, integrate
+reverse scalar-FMA for small x86 rows and keep packed AVX+FMA for
+larger rows, with a conservative width-8 provisional crossover.
+For forward, retain packed AVX for >=4 outputs; for 1..3 outputs,
+factor the optimized scalar tail of the target function into a
+clearly named checked scalar hardware-FMA implementation and compare
+it with the current scalar-FMA control before enabling production
+selection. Keep all arithmetic checks and rounding, no global ISA
+flags, runtime AVX/FMA/OS guard and per-layer dispatch. Then rerun
+matched engine-level E3/E5 on x86; ARM engine results remain positive
+but still require shared-library identity/disassembly (the previous
+driver executable disassembly did not inspect libariadne-ann.dylib).
+No new full microkernel sweep needed; use targeted small-shape checks
+only if the implementation changes the scalar FMA codegen. E6 remains
+gated on complete E5 end-to-end qualification. No performance jobs
+in CI.
+
+Parent fee9193dc85834bffc29d76e160cd543df508999 had all 18 returned
+CI checks successful, Format not returned. This commit is documentation
+of maintainer-local evidence only; no engine code change and no claim
+that E5 is fully qualified.
