@@ -27,6 +27,8 @@
  */
 
 #include <algorithm>
+#include <bit>
+#include <cstdint>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -36,6 +38,8 @@
 
 #include "ariadne-ann.hpp"
 #include "ariadne-testing.hpp"
+#include "../src/batch_forward.hpp"
+#include "../src/training_forward.hpp"
 
 using namespace Ariadne;
 
@@ -537,6 +541,94 @@ class TestTraining : public Testing::ContextFixture {
         ARIADNE_TESTING_PROVE(after.second_moment == before.second_moment);
     }
 
+    void test_layer_batch_training() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        using Rows = std::vector<std::vector<double>>;
+        const NeuralNetwork network(7, {{19, NeuralActivation::Tanh},
+                                        {3, NeuralActivation::Softplus},
+                                        {23, NeuralActivation::Relu},
+                                        {11, NeuralActivation::Sigmoid},
+                                        {9, NeuralActivation::Identity}});
+        const auto initial = neural_initialize_parameters(network, 123u);
+        const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+        const auto compare_values = [&](const std::vector<double>& actual,
+                                        const std::vector<double>& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+            for (std::size_t i = 0; i < expected.size(); ++i)
+                ARIADNE_TESTING_EXPECT_EQUAL(bits(actual.at(i)), bits(expected[i]));
+        };
+        const auto compare_state = [&](const NeuralTrainingCheckpoint& actual,
+                                       const NeuralTrainingCheckpoint& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.steps, expected.steps);
+            compare_values(actual.snapshot.values(), expected.snapshot.values());
+            compare_values(actual.first_moment, expected.first_moment);
+            compare_values(actual.second_moment, expected.second_moment);
+        };
+        for (std::size_t samples: {1u, 3u, 16u}) {
+            Rows inputs(samples, std::vector<double>(7u));
+            Rows targets(samples, std::vector<double>(9u));
+            for (std::size_t n = 0; n < samples; ++n) {
+                for (std::size_t i = 0; i < 7u; ++i)
+                    inputs[n][i] = (static_cast<double>((i + 3u * n) % 17u) - 8.0) / 8.0;
+                for (std::size_t j = 0; j < 9u; ++j)
+                    targets[n][j] = static_cast<double>((j + n) % 5u) / 4.0;
+            }
+            const auto expected_predictions = NeuralExecutionSession(initial).infer_batch(inputs);
+            const auto cotangents = [&](const Rows& predictions) {
+                ARIADNE_TESTING_EXPECT_EQUAL(predictions.size(), expected_predictions.size());
+                for (std::size_t n = 0; n < predictions.size(); ++n)
+                    compare_values(predictions[n], expected_predictions.at(n));
+                return predictions;
+            };
+            const auto expected_gradient = NeuralExecutionSession(initial).differentiate_batch(
+                inputs, expected_predictions, NeuralGradientReduction::Mean).parameter_gradient;
+            for (auto path: {Batch::BatchAffinePath::Direct, Batch::BatchAffinePath::PackedPair}) {
+                compare_values(Batch::parameter_gradient_with_predictions_with_path(
+                    initial, inputs, cotangents, path, 8u), expected_gradient);
+                for (auto loss: {NeuralLossKind::MeanSquaredError,
+                                 NeuralLossKind::BinaryCrossEntropyWithLogits}) {
+                    for (auto kind: {NeuralOptimizerKind::Sgd, NeuralOptimizerKind::AdamW}) {
+                        NeuralOptimizerOptions options;
+                        options.kind = kind;
+                        options.weight_decay = 0.01;
+                        if (kind == NeuralOptimizerKind::Sgd)
+                            options.momentum = 0.5;
+                        const std::vector<bool> mask{true, false, true, false, true};
+                        NeuralTrainingSession baseline(initial, options, loss, mask);
+                        NeuralTrainingSession candidate(initial, options, loss, mask);
+                        for (unsigned step = 0; step < 3u; ++step) {
+                            const double expected = baseline.train_batch(inputs, targets);
+                            const double actual = Batch::TrainingAccess::train_batch(
+                                candidate, inputs, targets, path, 8u);
+                            ARIADNE_TESTING_EXPECT_EQUAL(bits(actual), bits(expected));
+                            compare_state(candidate.export_checkpoint(), baseline.export_checkpoint());
+                        }
+                        auto invalid = inputs;
+                        invalid.back().pop_back();
+                        const auto before = candidate.export_checkpoint();
+                        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                            Batch::TrainingAccess::train_batch(candidate, invalid, targets, path, 8u));
+                        compare_state(candidate.export_checkpoint(), before);
+                    }
+                }
+            }
+        }
+        // The odd sample has a finite prediction but an overflowing input
+        // adjoint. The whole update must fail, even though adjoints are private.
+        for (auto path: {Batch::BatchAffinePath::Direct, Batch::BatchAffinePath::PackedPair}) {
+            NeuralTrainingSession candidate(affine(1e308, 0.0), sgd());
+            const Rows inputs{{0.0}, {0.0}, {0.0}};
+            const Rows targets{{0.0}, {0.0}, {2.0}};
+            const auto before = candidate.export_checkpoint();
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                Batch::TrainingAccess::train_batch(candidate, inputs, targets, path, 8u));
+            compare_state(candidate.export_checkpoint(), before);
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::TrainingAccess::train_batch(candidate, {}, {}, path, 8u));
+            compare_state(candidate.export_checkpoint(), before);
+        }
+    }
+
     void test_batch_reduction_failure_is_atomic() {
         NeuralTrainingSession trainer(affine(0.0, 0.0), sgd());
         // Establish nonzero optimizer state without changing the weight:
@@ -642,6 +734,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_head_replacement_and_fine_tuning);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_invalid_freeze_and_head);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_reuses_forward_semantics);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_layer_batch_training);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_batch_reduction_failure_is_atomic);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_frozen_derivative_checks_are_preserved);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_validation_and_failure_atomicity);

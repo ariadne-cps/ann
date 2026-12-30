@@ -37,6 +37,7 @@
 
 #include "ann/backend.hpp"
 #include "training_forward.hpp"
+#include "batch_forward.hpp"
 
 namespace Ariadne {
 namespace {
@@ -252,17 +253,37 @@ double NeuralTrainingSession::loss_batch(
 double NeuralTrainingSession::train_batch(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& targets) {
+    return train_batch_impl(inputs, targets, nullptr);
+}
+
+double NeuralCpu::Detail::TrainingAccess::train_batch(
+    NeuralTrainingSession& session,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets,
+    BatchAffinePath path, std::size_t panel_rows) {
+    const BatchTrainingPath selection{path, panel_rows};
+    return session.train_batch_impl(inputs, targets, &selection);
+}
+
+double NeuralTrainingSession::train_batch_impl(
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets,
+    const NeuralCpu::Detail::BatchTrainingPath* path) {
     if (steps_ == std::numeric_limits<std::size_t>::max())
         throw std::overflow_error("Neural optimizer step count overflow");
     NeuralExecutionSession execution(snapshot_);
     validate_training_batch(execution.snapshot().network(), loss_, inputs, targets);
     double mean_loss = 0.0;
-    auto parameter_gradient = NeuralCpu::parameter_gradient_with_predictions(
-        execution.snapshot(), inputs, [&](const auto& predictions) {
-            auto evaluated = evaluate_predictions(loss_, predictions, targets, true);
-            mean_loss = evaluated.mean_loss;
-            return std::move(evaluated.output_cotangents);
-        });
+    const NeuralCpu::BatchCotangentFunction cotangents = [&](const auto& predictions) {
+        auto evaluated = evaluate_predictions(loss_, predictions, targets, true);
+        mean_loss = evaluated.mean_loss;
+        return std::move(evaluated.output_cotangents);
+    };
+    auto parameter_gradient = path
+        ? NeuralCpu::Detail::parameter_gradient_with_predictions_with_path(
+              execution.snapshot(), inputs, cotangents, path->affine, path->panel_rows)
+        : NeuralCpu::parameter_gradient_with_predictions(
+              execution.snapshot(), inputs, cotangents);
     auto updated = snapshot_.export_values();
     auto first = first_moment_;
     auto second = second_moment_;

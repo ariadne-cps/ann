@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "ann/network.hpp"
+#include "ann/training.hpp"
 
 namespace Ariadne::NeuralCpu {
 
@@ -51,6 +52,36 @@ std::vector<double> parameter_gradient_with_predictions(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
     const BatchCotangentFunction& cotangents);
+
+namespace Detail {
+
+enum class BatchAffinePath;
+
+/** @brief Experimental layer-major trace producer with unchanged reverse sweep.
+ *  Direct and PackedPair select the shared layer-batch arithmetic, not
+ *  the public sample-major baseline. No trace crosses the interface.
+ */
+std::vector<double> parameter_gradient_with_predictions_with_path(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents,
+    BatchAffinePath path, std::size_t panel_rows);
+
+/** @brief Operation-local explicit experimental selection. */
+struct BatchTrainingPath {
+    BatchAffinePath affine;
+    std::size_t panel_rows;
+};
+
+/** @brief Private test/benchmark access; not installed as a public selector. */
+struct TrainingAccess {
+    static double train_batch(NeuralTrainingSession& session,
+                              const std::vector<std::vector<double>>& inputs,
+                              const std::vector<std::vector<double>>& targets,
+                              BatchAffinePath path, std::size_t panel_rows);
+};
+
+} // namespace Detail
 
 } // namespace Ariadne::NeuralCpu
 #endif // ARIADNE_ANN_TRAINING_FORWARD_HPP

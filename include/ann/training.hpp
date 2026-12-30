@@ -36,6 +36,11 @@
 
 namespace Ariadne {
 
+namespace NeuralCpu::Detail {
+struct TrainingAccess;
+struct BatchTrainingPath;
+}
+
 /** @brief Loss summed over output components and averaged over samples. */
 enum class NeuralLossKind {
     MeanSquaredError,            ///< 0.5 * sum_outputs (prediction - target)^2.
@@ -128,6 +133,11 @@ class NeuralTrainingSession {
                        const std::vector<std::vector<double>>& targets);
 
   private:
+    friend struct NeuralCpu::Detail::TrainingAccess;
+    double train_batch_impl(const std::vector<std::vector<double>>& inputs,
+                            const std::vector<std::vector<double>>& targets,
+                            const NeuralCpu::Detail::BatchTrainingPath* path);
+
     NeuralParameterSnapshot snapshot_;
     NeuralOptimizerOptions options_;
     NeuralLossKind loss_;

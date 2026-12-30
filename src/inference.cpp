@@ -500,10 +500,51 @@ NeuralBatchGradientResult differentiate_batch(
     return differentiate_batch_impl<true>(snapshot, inputs, output_cotangents, reduction, nullptr);
 }
 
-std::vector<double> parameter_gradient_with_predictions(
+namespace {
+
+/** @brief Fill existing sample-major training trace slices layer by layer.
+ *  Uses the same E6 producer as untraced inference. No additional hidden
+ *  activation storage or copy of caller inputs is needed.
+ */
+void forward_traced_batch(const NeuralParameterSnapshot& snapshot,
+                          const std::vector<std::vector<double>>& inputs,
+                          ForwardTraceBatch& traces,
+                          Detail::BatchAffinePath path, std::size_t panel_rows) {
+    const auto& layers = snapshot.network().layers();
+    const std::span<const double> parameters(snapshot.values());
+    Detail::ForwardPanelScratch scratch;
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+        const auto& layer = layers[index];
+        const auto input_at = [&](std::size_t n) -> std::span<const double> {
+            if (index == 0u)
+                return inputs[n];
+            return traces.activation(traces.sample(n), index - 1u, layer.inputs);
+        };
+        const auto affine_at = [&](std::size_t n) {
+            return traces.preactivation(traces.sample(n), index, layer.outputs);
+        };
+        const auto output_at = [&](std::size_t n) {
+            return traces.activation(traces.sample(n), index, layer.outputs);
+        };
+        Detail::forward_batch_layer(
+            parameters.subspan(layer.weights_offset, layer.inputs * layer.outputs),
+            parameters.subspan(layer.biases_offset, layer.outputs),
+            layer.inputs, inputs.size(), input_at, affine_at, output_at,
+            [&](double value) { return activate(layer.activation, value); },
+            path, panel_rows, scratch);
+    }
+}
+
+std::vector<double> parameter_gradient_with_predictions_impl(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
-    const BatchCotangentFunction& cotangents) {
+    const BatchCotangentFunction& cotangents,
+    std::optional<Detail::BatchAffinePath> path, std::size_t panel_rows) {
+    if (path && *path != Detail::BatchAffinePath::Direct &&
+                *path != Detail::BatchAffinePath::PackedPair)
+        throw std::invalid_argument("Unknown batch affine path");
+    if (path == Detail::BatchAffinePath::PackedPair && panel_rows == 0u)
+        throw std::invalid_argument("Zero batch affine panel width");
     if (inputs.empty())
         throw std::invalid_argument("Cannot mean-reduce an empty neural batch");
     for (const auto& input: inputs)
@@ -511,14 +552,43 @@ std::vector<double> parameter_gradient_with_predictions(
     ForwardTraceBatch traces(snapshot.network(), inputs.size());
     std::vector<std::vector<double>> predictions;
     predictions.reserve(inputs.size());
-    for (std::size_t n = 0; n < inputs.size(); ++n) {
-        const auto output = forward_traced(snapshot, inputs[n], traces, traces.sample(n));
-        predictions.emplace_back(output.begin(), output.end());
+    if (path) {
+        forward_traced_batch(snapshot, inputs, traces, *path, panel_rows);
+        const auto& layers = snapshot.network().layers();
+        for (std::size_t n = 0; n < inputs.size(); ++n) {
+            const auto output = traces.activation(traces.sample(n), layers.size() - 1u,
+                                                  layers.back().outputs);
+            predictions.emplace_back(output.begin(), output.end());
+        }
+    } else {
+        for (std::size_t n = 0; n < inputs.size(); ++n) {
+            const auto output = forward_traced(snapshot, inputs[n], traces, traces.sample(n));
+            predictions.emplace_back(output.begin(), output.end());
+        }
     }
     const auto output_cotangents = cotangents(predictions);
     auto result = differentiate_batch_impl<false>(
         snapshot, inputs, output_cotangents, NeuralGradientReduction::Mean, &traces);
     return std::move(result.parameter_gradient);
+}
+
+} // namespace
+
+std::vector<double> parameter_gradient_with_predictions(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents) {
+    return parameter_gradient_with_predictions_impl(snapshot, inputs, cotangents,
+                                                     std::nullopt, 0u);
+}
+
+std::vector<double> Detail::parameter_gradient_with_predictions_with_path(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents,
+    BatchAffinePath path, std::size_t panel_rows) {
+    return parameter_gradient_with_predictions_impl(snapshot, inputs, cotangents,
+                                                     path, panel_rows);
 }
 
 } // namespace Ariadne::NeuralCpu

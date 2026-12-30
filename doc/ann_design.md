@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6b1 CI 18/18 green; E6b2 private layer-major inference paths and network-level tests implemented; qualification pending; E6b3 training next |
+| E6 | Cache blocking, packing and shape dispatch | E6b2 CI 18/18 green; E6b3 experimental traced training and bitwise tests implemented; qualification pending; E6c dispatch and E6d local qualification next |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -4233,3 +4233,86 @@ tests, pending CI qualification. No public API or default selection
 has changed. E6b3 reuses the same layer producer for the existing
 training trace ownership and unchanged reverse reduction order.
 No local benchmark is requested at this point.
+
+
+### E6b3 experimental training forward integration (2026-12-30)
+
+Parent `c1a3929e6531e925f40027a4d3572ed3486ae558`: all 18 returned CI checks successful.
+The existing sample-major ForwardTraceBatch is filled layer by layer
+using the same forward_batch_layer producer as E6b2. The input,
+preactivation and activation accessors refer directly to the caller
+inputs and existing trace slices. No additional hidden batch buffers
+are allocated. PackedPair uses a single reusable panel workspace,
+released before the loss callback and reverse sweep. The baseline
+sample-major path remains available, and both paths use the same
+loss callback, checked reverse sweep, sample-order reduction and
+optimizer update. The private TrainingAccess experiment entry
+uses an operation-local path selector; no new public method,
+persistent selector, session state or checkpoint field is introduced.
+The public training call still selects E5.
+
+Tests compare predictions and mean gradients bitwise with the
+independent public inference/VJP control; end-to-end comparisons
+cover MSE and BCE logits, SGD momentum and AdamW, weight decay,
+nonuniform layer freezing, batch sizes 1/3/16 and three consecutive
+steps. Loss, parameters and both moment buffers are compared
+bitwise. Invalid inputs, empty batches and overflow in the odd
+sample's input adjoint must leave checkpoint state unchanged.
+Tests are implemented, not yet CI-qualified. E6c/E6d must use
+the same integrated paths for matched local comparisons, including
+the costs of trace layout, packing and optimizer updates.
+
+### Architecture decisions for precision and optional accelerators (2026-12-30)
+
+The maintainer requires the autonomous native CPU backend to remain
+available on every supported platform regardless of optional Metal,
+CUDA or NPU acceleration. Metal is conditionally built with the
+Apple SDK/toolchain; Objective-C++ is confined to the implementation
+and Metal Shading Language to kernels, keeping Apple types out of
+public C++ headers. The preference for Objective-C++ over Metal-cpp
+is to avoid an extra wrapper dependency, not a claimed performance
+advantage. Detect runtime devices and capabilities, allow explicit
+CPU selection even on accelerated hosts, reject unavailable explicit
+accelerator requests, and permit automatic CPU selection only under
+an automatic policy with compatible numerical semantics.
+
+After the qualified FP64 CPU E6 baseline, introduce FP32 as a
+first-class native CPU capability before Metal FP32. Keep the existing
+E7-E12 CPU optimization/qualification obligations; coordinate the
+precision milestone with them rather than abandoning any. Generalize
+common algorithms, packed layout, forward and reverse, traces and
+optimizers parametrically; specialize only legitimate hardware
+primitives and tuned microtile/panel shapes. Keep public precision
+selection separate from backend, storage and arithmetic/accumulation
+formats. No implicit FP64-to-FP32 downgrade or double intermediate
+masquerading as FP32 arithmetic. Establish precision-specific
+finiteness/rounding contracts, conversions and tests. Preserve
+canonical parameter semantics and explicit conversion boundaries,
+especially for validated analysis of trained networks. No claim
+that training in lower precision is recovered by later evaluation
+in higher precision. The precise public API and checkpoint
+representation require a later design gate.
+
+FP32 can double SIMD lanes and halve numeric storage relative to
+FP64; NEON 128-bit and AVX 256-bit candidates can use wider output
+tiles at equal register count. This is potential, not a measured
+speedup; cache/blocking and dispatch thresholds require independent
+FP32 qualification. Benchmark CPU FP64 versus CPU FP32 separately
+from CPU FP32 versus Metal FP32, with matched workloads and explicit
+accuracy checks. Only then consider Metal FP16/BF16 and mixed
+precision with explicit accumulation and optimizer/master-weight
+formats. Do not assume support for any precision/device combination.
+No FP64 Metal emulation is planned as a default solution.
+
+Plan optional Apple Neural Engine inference via Core ML after the
+Metal backend; treat device placement and numerical capabilities as
+runtime-dependent, and do not claim ANE execution merely because
+Core ML was selected. Initially qualify complete independent
+inference workloads, including latency, throughput, accuracy and
+energy, rather than splitting a single inference across GPU/NPU.
+Later consider concurrent CPU/GPU/NPU workloads. The NPU is
+complementary, not a replacement for the native CPU or programmable
+GPU training. No performance estimates from nominal TOPS alone.
+Local maintainer benchmarking only; CI remains functional qualification.
+These are roadmap decisions, not implementation claims, and do not
+interrupt the current E6 work.
