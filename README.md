@@ -528,8 +528,28 @@ fast-math or threading is introduced in E6; threading remains E8.
 
 Experimental packed affine panels now have portable, NEON and guarded
 AVX+FMA candidates and E5 oracle tests. Production dispatch is unchanged.
-The local benchmark collector is the next increment; do not time yet.
+The E6a1 functional CI is green; the E6a2 local benchmark collector is now available.
 Temporary ARM64 reference: MacBook Air Mac15,13 (Z1JC000ENT/A),
 Apple M3, 8 CPU cores (4P+4E), 10 GPU cores, 24 GB unified memory,
 Metal 4. Keep M3 results separate from M2 Ultra and record power and
 thermal conditions automatically.
+
+
+### E6a2 local packed affine campaign
+
+After the E6a2 compile/functional CI is green, from ANN repository root:
+
+```sh
+git pull --ff-only origin main
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build-release --parallel --target benchmark_packed_affine
+python3 benchmarks/run_packed_affine.py --build-dir build-release --output ann-e6a2-packed
+tar -czf ann-e6a2-packed.tar.gz ann-e6a2-packed
+```
+
+Use a fresh output directory for each host. On the MacBook Air use
+AC power and disable Low Power Mode; the collector records available
+power and thermal diagnostics. Keep M3 and Xeon results separate
+from M2 Ultra. Full-layer direct versus packed includes packing
+cost; pack-only and compute-only are first-panel diagnostics.
+No performance execution in CI or production dispatch change.

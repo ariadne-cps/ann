@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6a1 bounded packing and checked portable/NEON/AVX candidates implemented with E5 oracle tests; CI pending; E6a2 benchmark and host collector next |
+| E6 | Cache blocking, packing and shape dispatch | E6a1 CI 18/18 green; E6a2 full-layer benchmark and local collector implemented, CI and measured evidence pending; production dispatch unchanged |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -3824,3 +3824,44 @@ and thermal/energy observations before and after the campaign;
 avoid collecting serial numbers and hardware UUIDs. Keep M3 and
 M2 Ultra performance baselines separate. No GPU backend or
 threading changes in E6a1. CI and performance evidence pending.
+
+
+### E6a2 full-layer packed affine benchmark and local campaign (2026-12-30)
+
+Parent `7a295d5d1ac28aaf1dfd535ebea975fa749dd91a` has all 18 returned CI checks green.
+Added `benchmark_packed_affine` using the pinned Ariadne Benchmarking
+Runner. Direct mode calls E5's selected full-layer affine routine
+once per sample. Packed mode visits bounded output panels, packs
+each once, computes all samples, and includes the packing cost.
+Both produce identical full-layer sample-major outputs; the scalar
+E5 reference and bitwise result verification are outside timing.
+Scratch for packed mode is exactly inputs * min(outputs,panel_rows)
+doubles, independent of batch. The separate pack-only and compute-only
+modes are first-panel diagnostic timings, not full-layer timings;
+they must not be added or compared directly to full-layer latency.
+All modes report normalized nanoseconds per work repetition, actual
+panel width, samples, warmups, workers and scratch bytes.
+
+The collector `benchmarks/run_packed_affine.py` requires a clean
+single-configuration Release checkout, compile commands and
+disassembly tooling. It runs a four-mode short preflight before
+the main sweep, verifies CSV shape/settings/timings and candidate
+identity, records executable and source identity, compile command,
+raw stdout/stderr and disassembly, and rechecks identities on
+completion. The default four rounds rotate mode order and reverse
+case traversal on alternate rounds. Shapes cover short, odd,
+128/256/512 hidden layers; batch sizes 1,16,64; panel rows 4,16,64
+clipped and deduplicated at actual output width. The two-round
+option is exploratory, not the default qualification campaign.
+No production dispatch is changed and no benchmark runs in CI.
+
+The hardware manifest automatically records host CPU/GPU/memory,
+model information and energy conditions before/after. On macOS,
+system_profiler JSON is filtered to hardware fields, omitting
+serials, hardware UUIDs and display identifiers. Missing OS-reported
+fields remain missing, not inferred. The temporary MacBook Air M3
+Mac15,13, 24 GB, 8 CPU cores (4P+4E), 10 GPU cores and Metal 4
+remains a separate reference from M2 Ultra. Run the default local
+campaign on each target host after functional CI is qualified,
+with stable power settings. Do not compare absolute timings across
+hosts. No measured improvement or dispatch threshold is claimed.
