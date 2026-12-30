@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | ARM64 E3/E5 loaded-library provenance and NEON evidence verified against exact clean source revisions; x86 reverse crossover 4 integrated and microbench archive validated. Only Xeon matched E3/E5 end-to-end requalification remains open |
+| E5 | Portable and SIMD microkernels | ARM64 source-pinned library gate complete; Xeon E3/E5 engine campaign shows consistent end-to-end gains (243/243 paired fixed-work cases), but loaded-library disassembly probe must be rerun after inspector sample-count fix before final E5 qualification |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -3502,3 +3502,81 @@ then run three alternating paired \`run_engine_baseline.py --fixed-work\`
 campaigns on that host. Keep all six outputs and compare paired ratios
 within the Xeon. No performance execution in CI. E5 remains unqualified
 until this end-to-end comparison is reviewed; E6 remains blocked.
+
+
+### E5e3h Xeon E3/E5 end-to-end results and inspector probe correction (2026-12-30)
+
+The maintainer archive \`ann-e5-xeon-final.tar.gz\` has SHA-256
+\`67242695b90e1f39b26529dd991bdfd1a896f7dbd5a9fce4069118e2baba00bd\`.
+It contains six complete engine campaigns and both E3/E5 loader
+inspection output directories. The six campaign manifests identify
+E3 checkout \`54140748c435c0c85250be990f59247a9e08d11d\` and E5 checkout
+\`96f4437325d9847d84c4ae5b13b4105a52fe4383\`, all on x86-64 Linux,
+Intel Xeon W-2155, GCC 13.3.0, CMake 3.28.3, Release
+\`-O3 -DNDEBUG\`, Unix Makefiles, no global CXX or linker ISA flags.
+All six manifests report \`campaign_complete=true\`; each of the five
+runs (fixed-work, pendulum epochs, cartpole epochs, quadrotor epochs,
+pendulum time-to-target) completed with return code zero. E3 and E5
+use matching CMake configuration, compiler, host and submodule pins.
+The E3 benchmark executable SHA-256 is
+\`03758d82cae63b0de8019ba95b702b00d8f480187068ef61154cb7813fa0e1cd\`;
+E5 is
+\`4e7cde6c9b688841de9a925f0d5e082b0ab46484c8088abc16dec0998c160ec0\`.
+
+Each fixed-work CSV contains 81 rows, covering six network shapes,
+batch sizes 1,16,64,256 (stress through 64), inference, single
+inference and input Jacobian at batch 1, batch VJP and train step.
+Pairing the three E3/E5 trials by shape, parameters, batch, seed and
+operation yields 243 matched observations. E5 is faster in all 243.
+The median paired E5/E3 time ratios by operation (equivalently,
+the inverse is the median speedup) are:
+
+| Operation | Paired observations | E5/E3 median | Median speedup |
+|---|---:|---:|---:|
+| infer_batch | 69 | 0.2884 | 3.47x |
+| infer_single | 18 | 0.2529 | 3.95x |
+| input_jacobian | 18 | 0.3375 | 2.96x |
+| batch_vjp | 69 | 0.2772 | 3.61x |
+| train_step | 69 | 0.3363 | 2.97x |
+| All fixed-work rows | 243 | 0.3025 | 3.31x |
+
+Per-trial aggregate median ratios are 0.2982, 0.2960 and 0.3161
+(E5/E3), corresponding to 3.35x, 3.38x and 3.16x. The most
+conservative fixed-work cases are still faster in E5: the worst
+per-case median across the three paired trials is a 1.04x speedup
+(manipulator train_step, batch 1); the corresponding three paired
+ratios are 0.9630, 0.9690 and 0.9567. Larger batches and vector-heavy
+workloads show materially greater gains.
+
+The three epoch workloads and target-loss workload also favor E5
+in every paired trial. Median E5/E3 ratios are 0.5007 for pendulum
+epochs (2.00x), 0.3256 for cartpole epochs (3.07x), 0.2315 for
+quadrotor epochs (4.32x), and 0.3884 for pendulum time-to-target
+(2.57x). All six validation stderr records report identical final
+loss/step/epoch counts for corresponding E3/E5 workloads; target-loss
+runs reached the requested target. These measurements compare the
+complete E3-to-E5 implementation, not the isolated contribution of
+the width-4 dispatch threshold. Do not attribute the full speedup to
+that single dispatch change.
+
+The two x86 loader-inspection directories are incomplete. Their
+\`linked-libraries.txt\` and \`loader-diagnostics.txt\` show that E3 and
+E5 resolve and initialize \`libariadne-ann.so\` from their respective
+\`build-release\` directories, but both inference probes stopped with
+\`Invalid 'samples' argument value\`: the inspector passed one sample
+while \`benchmark_engine\` requires at least three. Consequently neither
+directory contains a successful probe stdout, manifest or ANN library
+disassembly. The inspector was corrected in commit
+\`48ff45c15ec887269386ac1a8210ee74df0472dc\` to use the minimum valid
+three samples. That correction is undergoing CI; once green, rerun
+only the two inspector commands on the Xeon against the existing E3
+and E5 Release builds. No rebuild or timing campaign is needed if
+the source/build identities and executable hashes remain unchanged.
+The source-pinned ARM64 library gate is already complete and its
+timings must not be repeated.
+
+E5's matched engine performance evidence is strongly positive, but
+final E5 qualification remains pending the successful x86 loaded
+library manifest/disassembly and green CI for the inspector correction.
+No benchmark execution in CI. E6 remains blocked until that final
+x86 provenance check is reviewed.

@@ -537,9 +537,14 @@ python3 benchmarks/inspect_engine_libraries.py \
     --output ann-e5-library
 ```
 
-On the Xeon only (the earlier ARM64 end-to-end timings remain valid),
-run three alternating paired trials of the fixed-work, epoch and
-time-to-target engine workloads. Run from the E5 repository root:
+The Xeon E3/E5 end-to-end campaign has now completed: all 243
+paired fixed-work observations favor E5, with a median E5/E3 ratio
+of 0.3025 (3.31x speedup); epoch and time-to-target workloads also
+favor E5. Do not repeat these timings. The supplied x86 inspector
+archive did not complete its inference probes because it used one
+sample while the benchmark requires at least three. After the
+inspector sample-count fix passes CI, rerun only the two inspector
+commands below against the existing Release builds.
 
 ```sh
 for trial in 1 2 3; do
