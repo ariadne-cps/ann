@@ -64,8 +64,8 @@ const char* mode_name(Mode mode) {
         case Mode::Packed: return "packed";
         case Mode::PackOnly: return "pack-only";
         case Mode::ComputeOnly: return "compute-only";
+        default: throw std::logic_error("Invalid affine benchmark mode");
     }
-    throw std::logic_error("Invalid affine benchmark mode");
 }
 
 void run(const Options& o, const Bench::Runner& runner) {
@@ -143,6 +143,8 @@ void run(const Options& o, const Bench::Runner& runner) {
                         Kernel::affine_panel_packed_candidate(scratch, x(n),
                             b.first(panel), y(n));
                     break;
+                default:
+                    throw std::logic_error("Invalid affine benchmark mode");
             }
             if (!output.empty())
                 Bench::keep_alive(output.back());
