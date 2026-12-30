@@ -3277,13 +3277,11 @@ extend the inspector and repeat only the provenance probe, not the
 already-positive ARM timing campaign. E6 remains blocked until both
 architecture end-to-end gates close. No benchmark execution in CI.
 
-In parallel, ARM work continues: inspect the actual loaded
-libariadne-ann shared libraries and disassemble them on the M2 Ultra
-using benchmarks/inspect_engine_libraries.py. The previous ARM
-end-to-end timing campaign remains valid; do not repeat it unless
-the library hashes reveal a build mismatch. This inspection is
-necessary because the prior archive disassembled benchmark_engine,
-not the dynamically linked ANN implementation.
+The ARM loaded-library inspection has since succeeded for E3 and E5:
+the E5 library contains the expected NEON instructions. Its manifest
+does not yet record source Git HEAD or submodule pins. Extend the
+inspector to record those identities and repeat only the provenance
+probe; do not repeat the already-positive ARM timing campaign.
 
 Use the current main checkout as E5 and create only the E3 reference
 worktree at 54140748c435c0c85250be990f59247a9e08d11d. Do not create
@@ -3296,19 +3294,19 @@ No benchmark execution in CI.
 
 ### E5e3e targeted x86 crossover and ARM64 library evidence (2026-12-30)
 
-Archives: x86 \`ann-e5-x86-fma-widths-2-7.tar.gz\`, SHA-256
-\`6fcd77fe093cfde8509566bc4fdaabcb0c1d69010c9a2a6845974208e67698e3\`;
-ARM \`ann-e5-library-arm64.tar.gz\`, SHA-256
-\`34fbb882ae814e69ba69b9398b915365f722d6e2cef2999245eee4aefe8bfb8a\`.
+Archives: x86 `ann-e5-x86-fma-widths-2-7.tar.gz`, SHA-256
+`6fcd77fe093cfde8509566bc4fdaabcb0c1d69010c9a2a6845974208e67698e3`;
+ARM `ann-e5-library-arm64.tar.gz`, SHA-256
+`34fbb882ae814e69ba69b9398b915365f722d6e2cef2999245eee4aefe8bfb8a`.
 
-The x86 campaign used checkout \`6c7f497edede7edd9ee34214c8b96c3ad696871c\`,
-Release \`-O3 -DNDEBUG\`, GCC 13.3.0, CMake 3.28.3 and an Intel Xeon
+The x86 campaign used checkout `6c7f497edede7edd9ee34214c8b96c3ad696871c`,
+Release `-O3 -DNDEBUG`, GCC 13.3.0, CMake 3.28.3 and an Intel Xeon
 W-2155. Executable SHA-256:
-\`69fcb00689b330905c7057ef14b076ee7ccd6130fbf10ecb864d4316ae874bba\`.
+`69fcb00689b330905c7057ef14b076ee7ccd6130fbf10ecb864d4316ae874bba`.
 Collector SHA-256:
-\`0fffa0c786a0cf9de5e0f18cea064d2cb19139b3abc96572aaa18b6a0046d05f\`.
+`0fffa0c786a0cf9de5e0f18cea064d2cb19139b3abc96572aaa18b6a0046d05f`.
 Disassembly SHA-256:
-\`4ef96b9c130d5ad3c2cc2fc08194494cd865c0483bad2a839855918db65f7d03\`.
+`4ef96b9c130d5ad3c2cc2fc08194494cd865c0483bad2a839855918db65f7d03`.
 All 459 processes completed (nine preflights, 450 measurements), six
 balanced rounds, widths 2,4,5,6,7, forward outputs 1..4, three
 variants; 11 samples, five warmups, one worker.
@@ -3339,18 +3337,18 @@ width/round cases: output 1, 0.811 and 28/30; output 2, 0.979 and
 Lower ratios favor scalar-FMA. Keep the current forward path unchanged.
 
 ARM E3 loaded library SHA-256
-\`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507\`,
+`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507`,
 disassembly SHA-256
-\`3f15c5b37fafed1c404250c09a02f16c948d0a42a2456103f375e25b1ed50f0b\`;
+`3f15c5b37fafed1c404250c09a02f16c948d0a42a2456103f375e25b1ed50f0b`;
 expected NEON instructions absent. E5 loaded library SHA-256
-\`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4\`,
+`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4`,
 disassembly SHA-256
-\`c2f7fcc3662332e5409fb45fe74e85b4e1761ddbfd2bc1183a1752fb6ed48cbd\`;
-\`fmla.2d\`, \`fmul.2d\` and \`facge\` present. Both probes succeeded and
+`c2f7fcc3662332e5409fb45fe74e85b4e1761ddbfd2bc1183a1752fb6ed48cbd`;
+`fmla.2d`, `fmul.2d` and `facge` present. Both probes succeeded and
 loaded libraries from the selected build trees. Source HEAD/submodule
 pins were not captured; repeat only inspector after extending it.
 
-Parent \`6c7f497edede7edd9ee34214c8b96c3ad696871c\` has 18 returned CI
+Parent `6c7f497edede7edd9ee34214c8b96c3ad696871c` has 18 returned CI
 checks successful; Format was not returned. Remaining E5 gates: CI for
 this increment, source-pinned ARM library inspection, and matched
 x86 E3/E5 engine campaign plus loaded-library inspection. Do not start

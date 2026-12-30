@@ -451,11 +451,10 @@ the original affine_row control. For example:
 ```
 
 The reverse scalar-FMA candidate is selected in production for widths
-1..7 on supported GCC/Clang x86-64 builds at this parent; the targeted
-width campaign below now supports changing the packed AVX+FMA crossover
-to width 4. The dedicated scalar-FMA forward control remains experimental.
-The production forward path uses the guarded AVX-target scalar tail for
-one to three outputs and packed AVX+FMA for groups of four.
+1..3 on supported GCC/Clang x86-64 builds; packed AVX+FMA is selected
+from width 4. The dedicated scalar-FMA forward control remains
+experimental. The production forward path uses the guarded AVX-target
+scalar tail for one to three outputs and packed AVX+FMA for groups of four.
 
 ### Targeted x86 scalar-FMA control and engine qualification (E5e3c)
 
@@ -497,10 +496,9 @@ done
 After an architecture's production dispatch has changed, run three
 alternating paired trials on that host. Use `../ann-e3` for E3 and
 `.` for the current E5 checkout, with distinct output directories.
-At this parent, x86 reverse selection uses scalar hardware FMA below
-width 8 and packed AVX+FMA from width 8. The targeted width campaign
-now supports moving that crossover to width 4; the matched engine
-timings must be repeated after the dispatch change is published.
+The current main now selects scalar hardware FMA below width 4 and
+packed AVX+FMA from width 4. The earlier E3/E5 engine timings predate
+this dispatch change and must be repeated before E5 can be qualified.
 No cross-host absolute timing comparison. Benchmark only locally,
 never in CI. Inspect the loaded ANN shared library, not just the
 benchmark driver, before declaring E5 qualified.
@@ -508,45 +506,44 @@ benchmark driver, before declaring E5 qualified.
 ### E5 architecture qualification status and next local gates
 
 The ARM64 loaded-library instruction check passed. The supplied
-archive identifies E3's \`ann-e3/build-release/libariadne-ann.dylib\`
+archive identifies E3's `ann-e3/build-release/libariadne-ann.dylib`
 (SHA-256
-\`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507\`)
+`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507`)
 without the expected NEON instructions, and E5's
-\`build-release/libariadne-ann.dylib\` (SHA-256
-\`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4\`)
-with \`fmla.2d\`, \`fmul.2d\` and \`facge\`. Both probes returned zero
+`build-release/libariadne-ann.dylib` (SHA-256
+`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4`)
+with `fmla.2d`, `fmul.2d` and `facge`. Both probes returned zero
 and resolved the library inside the selected build tree. However,
 that inspector version did not record source Git HEAD or submodule
 pins. Rerun only the inspector on the M2 Ultra with the updated version;
 do not repeat the already-positive ARM timing campaign.
 
-The targeted x86 width campaign (2,4,5,6,7) is complete. At this
-parent, reverse selection is scalar-FMA below width 8 and AVX+FMA
-from width 8; this increment moves the measured crossover to width 4.
+The targeted x86 width campaign (2,4,5,6,7) is complete. Current
+main selects scalar-FMA below width 4 and AVX+FMA from width 4.
 After building E3 at the scalar reference SHA and E5 at current main,
 inspect the actual loaded ANN libraries on the Xeon and M2 Ultra:
 
-\`\`\`sh
+```sh
 git worktree add --detach ../ann-e3 54140748c435c0c85250be990f59247a9e08d11d
 for dir in ../ann-e3 .; do
-    cmake -S "$dir" -B "$dir/build-release" \\
+    cmake -S "$dir" -B "$dir/build-release" \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
     cmake --build "$dir/build-release" --parallel --target benchmark_engine
 done
 
 # Run these inspector commands on each host.
-python3 benchmarks/inspect_engine_libraries.py \\
-    --source-dir ../ann-e3 --build-dir ../ann-e3/build-release \\
+python3 benchmarks/inspect_engine_libraries.py \
+    --source-dir ../ann-e3 --build-dir ../ann-e3/build-release \
     --output ann-e3-library
-python3 benchmarks/inspect_engine_libraries.py \\
-    --source-dir . --build-dir build-release --expect-simd \\
+python3 benchmarks/inspect_engine_libraries.py \
+    --source-dir . --build-dir build-release --expect-simd \
     --output ann-e5-library
-\`\`\`
+```
 
 Then run three alternating paired trials of the fixed-work, epoch and
 time-to-target engine workloads. Run from the E5 repository root:
 
-\`\`\`sh
+```sh
 for trial in 1 2 3; do
     if [ "$trial" -eq 2 ]; then
         variants="e5 e3"
@@ -555,12 +552,12 @@ for trial in 1 2 3; do
     fi
     for variant in $variants; do
         if [ "$variant" = e3 ]; then dir=../ann-e3; else dir=.; fi
-        python3 "$dir/benchmarks/run_engine_baseline.py" \\
-            --build-dir "$dir/build-release" \\
+        python3 "$dir/benchmarks/run_engine_baseline.py" \
+            --build-dir "$dir/build-release" \
             --output "ann-e5-engine-$variant-$trial" --fixed-work
     done
 done
-\`\`\`
+```
 
 The inspector records source Git HEAD, tracked-worktree status and
 submodule pins; require E3 to match the scalar reference SHA and E5 to
