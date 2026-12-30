@@ -1235,7 +1235,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E2 | Reusable workspaces and contiguous layouts | E2a/b CI green; E2c local qualification reviewed, initial gate complete; residual noisy cases tracked for E3/E12 |
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
-| E5 | Portable and SIMD microkernels | x86 reverse crossover 4 integrated and targeted microbench archive independently validated; 18/18 CI checks green through inspector provenance fix. ARM source-pinned library inspection and Xeon E3/E5 end-to-end requalification remain open; previous ARM end-to-end timings remain valid |
+| E5 | Portable and SIMD microkernels | ARM64 E3/E5 loaded-library provenance and NEON evidence verified against exact clean source revisions; x86 reverse crossover 4 integrated and microbench archive validated. Only Xeon matched E3/E5 end-to-end requalification remains open |
 | E6 | Cache blocking, packing and shape dispatch | Planned |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
@@ -3457,3 +3457,48 @@ only within the Xeon and retain all runs. No benchmark execution in CI.
 E5 remains unqualified until ARM source identity is confirmed and the
 new x86 E3/E5 end-to-end comparison is reviewed. E6 remains blocked
 until both architecture evidence gates close.
+
+
+### E5e3g ARM64 source-pinned library provenance (2026-12-30)
+
+The maintainer archive \`ann-e5-arm64-provenance.tar.gz\` has SHA-256
+\`1734f6b07102d09c2d0f507c448e94cbb6924d634723102479bba3ffb784f245\`.
+Both manifests identify architecture \`arm64\`, Apple LLVM 21.0.0,
+successful inference probes (return code zero), clean tracked source
+worktrees, and loaded libraries inside the corresponding selected
+build directories. The updated inspector's raw submodule-status checks
+passed for both source trees: all five initialized submodules match
+their superproject gitlinks (Benchmarking, Build, PythonCommon,
+Threading and Testing).
+
+E3 source HEAD is exactly
+\`54140748c435c0c85250be990f59247a9e08d11d\`; its loaded library is
+\`ann-e3/build-release/libariadne-ann.dylib\`, SHA-256
+\`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507\`.
+Its disassembly SHA-256 is
+\`3f15c5b37fafed1c404250c09a02f16c948d0a42a2456103f375e25b1ed50f0b\`;
+there are no \`fmla.2d\`, \`fmul.2d\` or \`facge\` instructions.
+
+E5 source HEAD is exactly
+\`96f4437325d9847d84c4ae5b13b4105a52fe4383\`; its loaded library is
+\`build-release/libariadne-ann.dylib\`, SHA-256
+\`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4\`.
+Its disassembly SHA-256 is
+\`c2f7fcc3662332e5409fb45fe74e85b4e1761ddbfd2bc1183a1752fb6ed48cbd\`;
+the disassembly contains four \`fmla.2d\`, two \`fmul.2d\` and seven
+\`facge\` instructions. Loader diagnostics independently resolve the
+E3 and E5 libraries to their respective build directories, not merely
+to the executable's linked \`@rpath\`.
+
+This closes the ARM64 source-identity and loaded-library instruction
+gate. The previous ARM64 end-to-end performance measurements remain
+valid because the E5 change under qualification only alters x86 reverse
+dispatch; do not repeat ARM timing. The 18/18 CI result on E5 source
+\`96f4437325d9847d84c4ae5b13b4105a52fe4383\` remains green.
+
+Only the Xeon gate remains: build and inspect E3 at
+\`54140748c435c0c85250be990f59247a9e08d11d\` and E5 at current main,
+then run three alternating paired \`run_engine_baseline.py --fixed-work\`
+campaigns on that host. Keep all six outputs and compare paired ratios
+within the Xeon. No performance execution in CI. E5 remains unqualified
+until this end-to-end comparison is reviewed; E6 remains blocked.

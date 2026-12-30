@@ -505,23 +505,20 @@ benchmark driver, before declaring E5 qualified.
 
 ### E5 architecture qualification status and next local gates
 
-The ARM64 loaded-library instruction check passed. The supplied
-archive identifies E3's `ann-e3/build-release/libariadne-ann.dylib`
-(SHA-256
-`c42dc406d0eb5452f89a8cd6226b13669233e6855cd80848d41638d967a0d507`)
-without the expected NEON instructions, and E5's
-`build-release/libariadne-ann.dylib` (SHA-256
-`9590e9af2768e3aa7bd49081ccea65d32621a3333ef0e206eff4159ad62906d4`)
-with `fmla.2d`, `fmul.2d` and `facge`. Both probes returned zero
-and resolved the library inside the selected build tree. However,
-that inspector version did not record source Git HEAD or submodule
-pins. Rerun only the inspector on the M2 Ultra with the updated version;
-do not repeat the already-positive ARM timing campaign.
+The ARM64 source-pinned provenance gate is complete. The updated
+inspector confirms E3 source `54140748c435c0c85250be990f59247a9e08d11d`
+and E5 source `96f4437325d9847d84c4ae5b13b4105a52fe4383`, with clean
+tracked worktrees and matching initialized submodule gitlinks. It
+identifies the loaded E3/E5 libraries in their respective build
+directories; E3 has no expected NEON instructions and E5 contains
+`fmla.2d`, `fmul.2d` and `facge`. Do not repeat ARM timing or
+library inspection.
 
 The targeted x86 width campaign (2,4,5,6,7) is complete. Current
 main selects scalar-FMA below width 4 and AVX+FMA from width 4.
-After building E3 at the scalar reference SHA and E5 at current main,
-inspect the actual loaded ANN libraries on the Xeon and M2 Ultra:
+Only the Xeon end-to-end gate remains. Build E3 at the scalar
+reference SHA and E5 at current main, then inspect the actual loaded
+ANN libraries on the Xeon:
 
 ```sh
 git worktree add --detach ../ann-e3 54140748c435c0c85250be990f59247a9e08d11d
@@ -531,7 +528,7 @@ for dir in ../ann-e3 .; do
     cmake --build "$dir/build-release" --parallel --target benchmark_engine
 done
 
-# Run these inspector commands on each host.
+# Run these inspector commands on the Xeon only.
 python3 benchmarks/inspect_engine_libraries.py \
     --source-dir ../ann-e3 --build-dir ../ann-e3/build-release \
     --output ann-e3-library
