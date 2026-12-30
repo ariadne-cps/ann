@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6b3 CI 18/18 green; E6c integrated crossover benchmark and local collector implemented, qualification pending; measured dispatch and E6d next |
+| E6 | Cache blocking, packing and shape dispatch | E6c1 CI 18/18 green; E6c2 paired M3/Xeon integrated measurements reviewed; conservative PackedPair panel-16 candidate supported for tested batches >=8; E6c3 shape-aware policy and E6d qualification next |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -4362,3 +4362,106 @@ Use a fresh output directory and clean checkout on each host.
 Keep M3 and Xeon results separate; no cross-host speedup comparisons.
 The collector captures stdout and stderr separately. No production
 policy is chosen until the integrated measurements are reviewed.
+
+
+### E6c2 integrated crossover evidence (2026-12-30)
+
+Parent `437eb606525b2a5b0735e882223b94fdc62ea91d`: all 18 returned CI checks successful.
+Both maintainer archives are complete, each with 1864 unique
+successful runs (8 preflight, 1856 measured), 116 cases and 464
+matched four-mode process blocks. All raw CSV rows were checked
+against the manifest, case dimensions, parameter counts, seed 42,
+sample/warmup counts, one worker, finite positive timings and
+stderr path/panel/RSS markers. No failed run or missing pair.
+Both report the same source SHA above and five matching dependency
+pins, Release -O3 -DNDEBUG, and collector SHA-256
+`e452f06a8851a28c33dc6f98b8c4924cc0cf7b5067874070a01e480d82fc4d31`.
+Archive SHA-256:
+- M3: `55802fac1c68c1074ce684e217f0f52f765f5417e2d4c173f98a80e37eaf283a`.
+- Xeon: `98d448049fb9f97579a04f85e95af0673c513436e862ac21b29e9b43bf01144a`.
+
+Executable hashes reported by the collectors:
+M3 `9950859b246a601821cc55e74a5f02ffd7c6a63ffa6b0ecfe14bfd11d801d59b`;
+Xeon `d21f99b809c324d5356eed238e2667645ec00cf4043fdcfb3f52a99408eab2aa`.
+The actual executable bytes and per-trial raw timings are not in
+the archives; hashes are manifest-reported, not independently
+recomputed, and only the recorded summary distributions are
+available. Successful benchmark execution includes the implemented
+out-of-timing E5 bitwise oracle checks. M3 Mac15,13, 24 GB,
+4P+4E, integrated GPU 10 cores, Metal 4; Apple clang 21,
+AC, 100% battery, Low Power Mode off at both endpoints, no
+reported thermal/performance warning. Xeon W-2155, GCC 13.3,
+schedutil at both endpoints, Quadro P1000 recorded but unused.
+These are independent single-worker CPU campaigns, not a
+cross-machine speed comparison. Constant clock or thermal
+conditions are not demonstrated.
+
+Speedup below is E5 median time divided by candidate median time
+within the same host/case/round; entries summarize those ratios,
+not ratios of separately pooled medians. A win is strictly >1.
+All 232 paired observations per host and operation:
+
+| Host | Operation | Direct median / wins | Packed16 median / wins | Packed64 median / wins |
+|---|---|---:|---:|---:|
+| M3 | Inference | 1.00562 / 145 | 1.56949 / 184 | 1.50733 / 179 |
+| M3 | Train step | 1.00302 / 137 | 1.13838 / 187 | 1.13699 / 176 |
+| Xeon | Inference | 1.01153 / 152 | 1.26135 / 185 | 1.17244 / 164 |
+| Xeon | Train step | 1.00631 / 169 | 1.05025 / 178 | 1.03412 / 157 |
+
+Packed16 by batch region (median ratio, strict wins):
+
+| Host | Operation | B=1 (24) | B=3 (24) | B=4 (24) | Tested B>=8 (160) |
+|---|---|---:|---:|---:|---:|
+| M3 | Inference | 0.46002, 0 | 0.88184, 4 | 1.27866, 20 | 1.70672, 160 |
+| M3 | Train step | 0.89513, 0 | 0.96880, 5 | 1.04387, 22 | 1.17189, 160 |
+| Xeon | Inference | 0.53489, 0 | 0.94630, 1 | 1.11490, 24 | 1.36270, 160 |
+| Xeon | Train step | 0.97248, 0 | 0.98840, 5 | 1.00422, 14 | 1.07890, 159 |
+
+At tested B>=8, Packed16 wins 639/640 across the two hosts and
+operations. Minimum paired ratios: M3 infer 1.08824, train
+1.02273; Xeon infer 1.03419, train 0.91632. The sole loss is
+Xeon multidimensional B64 train round 3: E5 12338204 ns,
+Direct 12197380, Packed16 13464971, Packed64 13602062.
+Other Packed16 rounds at that case give approximately
+1.4083, 1.0922, 1.1233; retain the losing round, do not assume
+a cause or discard it. Packed64 also loses that round. Best
+case-level four-round medians for Packed16 or Packed64:
+M3 inference 1.95392 (stress B64 P16), train 1.26935
+(quadrotor B256 P64); Xeon inference 1.81118 (stress B64 P16),
+train 1.17477 (multidimensional B256 P16).
+
+At B>=8 the median Packed64/Packed16 time ratio is 1.00476
+(M3 inference), 1.00167 (M3 train), 1.08160 (Xeon inference),
+1.01851 (Xeon train). Packed16 wins respectively 92, 89,
+133, 130 of 160 observations. Choose panel 16 as the conservative
+candidate: close to panel 64 on M3, more robust on Xeon, with
+fourfold smaller maximum panel scratch at equal width >=64
+(e.g. 64 KiB vs 256 KiB for 512 inputs). Process RSS includes
+oracle/verification allocations, allocator/page effects; it is
+not proof of scratch allocation cost. Logical inference scratch
+and trace ownership remain as documented in E6b2/E6b3.
+
+Decision: E5 remains the preferred small-batch path. Layer-major
+Direct alone gives little overall benefit (around 0.3–1.2% median),
+so do not adopt it as an unconditional production replacement.
+The shared PackedPair P16 engine is justified for the tested
+B>=8 region and is the candidate for E6c3, with separate
+inference and training evidence. B4 is promising for many
+shapes, but not robust across both operations/hosts; no premature
+activation at B4. B2/5/6/7 and odd batches above 3 were not
+measured here; whole-network uniform-hidden-width controller
+results do not justify extrapolation to all rectangular, shallow,
+mixed-width or much larger networks, other CPUs or FP32.
+
+E6c3 should implement a common explicit shape/capability policy
+with conservative E5 fallback and testable path selection,
+not name-based controller dispatch or duplicated inference/training
+kernels. Use targeted boundary/rectangular/mixed-layer evidence
+where necessary to qualify a generalizable policy and bounded
+scratch; investigate the Xeon training outlier as part of the
+focused validation rather than discarding it. Keep a fixed E5
+benchmark control even after enabling automatic dispatch.
+E6d must still qualify production dispatch against E5/E3 with
+matched fixed work, training epochs/time-to-target and memory.
+No repeat of the complete E6c2 or prior E6a campaigns is required.
+Production selection has not changed in this evidence-only increment.
