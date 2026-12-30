@@ -4654,3 +4654,42 @@ Consider a focused extension of the envelope (especially two-layer
 networks) separately, without duplicating kernels or making the
 current qualification depend on that extension. This evidence-only
 increment does not change public execution or numerical algorithms.
+
+
+### E6c3d shared production dispatch integration (2026-12-31)
+
+Parent `169a22ed812c2495cb6c1b44912d924855f3f665`: at preparation, 17 of 18 returned CI checks
+were successful and the remaining AddressSanitizer/UBSan check was
+in progress; no known failure. This is a functional integration
+increment, not a performance measurement.
+
+The public native CPU `infer_batch` entry point now uses the shared
+E6c candidate policy. `NeuralExecutionSession::infer_batch` therefore
+inherits the same automatic selection. Public
+`NeuralTrainingSession::train_batch` selects the identical policy
+and feeds the existing traced layer-batch producer; `loss_batch`
+uses dispatched batch inference. The current policy selects PackedPair
+P16 only with NEON or runtime AVX+FMA, even batch 8..256, three or four
+total dense layers, input dimension 2..64, each hidden width 32..512,
+output dimension at most 16, batch at most 64 when a hidden width
+exceeds 256, and the existing 1 MiB logical hidden-workspace bound.
+All other cases retain sample-major E5. There is no public selector,
+per-operation duplicate kernel, new numerical algorithm, or change
+to single-sample inference and derivative operations.
+
+Fixed E5 controls remain independent of the public default:
+`Detail::infer_batch_sample_major` and
+`TrainingAccess::train_batch_sample_major`. The benchmark's explicit
+candidate mode now calls the public inference/training APIs, while
+the E5 mode remains forced sample-major. Functional tests compare the
+public path bitwise with E5 on alternating eligible/ineligible
+batches, including training parameters and optimizer moments.
+
+The E6c3b M3/Xeon evidence supports enabling this conservative
+envelope, but no new performance claim is made by this integration.
+The E6d gate remains mandatory: matched E5/automatic fixed-work
+inference and training, fixed epochs, time-to-target and memory.
+Extend the fixed E5 benchmark controls to epoch/time-to-target
+workloads before that campaign; ensure validation-loss evaluation
+uses the matching path in both arms. All performance measurements
+remain maintainer-local, never CI.

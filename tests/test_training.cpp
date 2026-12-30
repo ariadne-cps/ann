@@ -629,7 +629,7 @@ class TestTraining : public Testing::ContextFixture {
         }
     }
 
-    void test_candidate_training() {
+    void test_production_training_dispatch() {
         namespace Batch = Ariadne::NeuralCpu::Detail;
         const NeuralNetwork network(7u, {{33u, NeuralActivation::Tanh},
                                         {65u, NeuralActivation::Relu},
@@ -657,7 +657,7 @@ class TestTraining : public Testing::ContextFixture {
                     targets[n][j] = static_cast<double>((n + j) % 7u) / 8.0;
             }
             const auto expected_loss = Batch::TrainingAccess::train_batch_sample_major(baseline, inputs, targets);
-            const auto actual_loss = Batch::TrainingAccess::train_batch_candidate(candidate, inputs, targets);
+            const auto actual_loss = candidate.train_batch(inputs, targets);
             ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual_loss),
                                          std::bit_cast<std::uint64_t>(expected_loss));
             const auto expected = baseline.export_checkpoint();
@@ -775,7 +775,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_invalid_freeze_and_head);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_reuses_forward_semantics);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_layer_batch_training);
-    ARIADNE_TESTING_ADD_TEST(TestTraining, test_candidate_training);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_production_training_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_batch_reduction_failure_is_atomic);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_frozen_derivative_checks_are_preserved);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_validation_and_failure_atomicity);

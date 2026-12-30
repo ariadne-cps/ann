@@ -133,12 +133,14 @@ void forward_batch_layer(std::span<const double> weights,
     }
 }
 
-/** @brief Conservative E6c experimental whole-network policy.
+/** @brief Shared conservative E6c whole-network dispatch policy.
  *  Return the packed panel limit, or zero for sample-major E5.
- *  Bounds derive from the measured E6c2 envelope; intermediate
- *  widths, mixed geometries and activations still need qualification.
+ *  Bounds derive from the measured E6c2 envelope and focused E6c3b
+ *  evidence; they are not a guarantee for every shape or processor.
  *  The explicit capability argument allows deterministic policy tests.
- *  No production dispatch is enabled by this helper.
+ *  Public native CPU batch inference and training share this policy;
+ *  no public backend selector or duplicated operation-specific kernel
+ *  is introduced.
  */
 inline std::size_t candidate_packed_panel_rows(const NeuralNetwork& network,
                                                std::size_t samples,
@@ -171,12 +173,14 @@ inline std::size_t candidate_packed_panel_rows(const NeuralNetwork& network,
         DenseKernel::neon_available || DenseKernel::avx_fma_available());
 }
 
-/** @brief Fixed E5 control independent of future production dispatch. */
+/** @brief Fixed E5 sample-major control independent of production dispatch. */
 std::vector<std::vector<double>> infer_batch_sample_major(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs);
 
-/** @brief Exercise the E6c candidate selection without changing public defaults. */
+/** @brief Shared automatic path used by public native CPU batch inference.
+ *  The sample-major function remains the fixed E5 control.
+ */
 std::vector<std::vector<double>> infer_batch_candidate(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs);

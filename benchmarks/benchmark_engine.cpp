@@ -152,7 +152,7 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
     std::vector<std::vector<double>> result;
     report("infer_batch", [&] {
                if (selection.forward_path == "candidate")
-                   result = Batch::infer_batch_candidate(initial, inputs);
+                   result = execution.infer_batch(inputs);
                else if (experimental)
                    result = Batch::infer_batch_with_path(initial, inputs, path, selection.panel_rows);
                else if (selection.forward_path == "e5")
@@ -366,7 +366,7 @@ int main(int argc, const char* argv[]) {
                 return [&selection, name] { selection.operation = name; };
             }));
         parsers.append(make_valued_argument_parser(
-            "", "forward-path", "Explicit E6 experiment: e5, direct, packed-pair, candidate",
+            "", "forward-path", "Explicit E6 control: e5, direct, packed-pair, candidate (automatic production dispatch)",
             [&selection](const String& value) -> VoidFunction {
                 const std::string name(value);
                 if (name != "e5" && name != "direct" && name != "packed-pair" && name != "candidate")

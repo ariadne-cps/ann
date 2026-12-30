@@ -559,3 +559,23 @@ hardware and power conditions. On M3 use AC power and disable Low
 Power Mode. Keep host results separate. The first-panel diagnostics
 are not full-layer timings. No timing in CI or production dispatch
 change. The two-round option is exploratory only.
+
+
+### E6c3d shared production batch dispatch (2026-12-31)
+
+The native CPU batch inference and training entry points now use the
+same conservative whole-network dispatch policy. On a supported NEON
+or runtime AVX+FMA host, eligible even batches use the bounded
+PackedPair P16 path; unsupported capabilities and shapes retain the
+sample-major E5 path. The policy remains internal: there is no public
+backend selector, and single-sample inference and derivative APIs are
+unchanged. Loss evaluation uses the same dispatched batch inference.
+
+The fixed E5 controls remain available to the maintainer benchmark.
+For batch inference and one-step training, `--forward-path e5` forces
+the sample-major reference and `--forward-path candidate` exercises
+the public automatic path. Direct and explicit packed modes remain
+experimental controls. E6c3b's focused M3 and Xeon evidence supports
+the current envelope, but this integration is not the E6d end-to-end
+performance qualification. Fixed-work, epoch/time-to-target and
+memory comparisons remain required; no benchmark runs in CI.

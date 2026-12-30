@@ -337,7 +337,7 @@ std::vector<std::vector<double>> Detail::infer_batch_sample_major(
 std::vector<std::vector<double>> infer_batch(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs) {
-    return Detail::infer_batch_sample_major(snapshot, inputs);
+    return Detail::infer_batch_candidate(snapshot, inputs);
 }
 
 std::vector<std::vector<double>> Detail::infer_batch_candidate(

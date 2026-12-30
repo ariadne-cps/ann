@@ -253,7 +253,13 @@ double NeuralTrainingSession::loss_batch(
 double NeuralTrainingSession::train_batch(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& targets) {
-    return train_batch_impl(inputs, targets, nullptr);
+    const auto panel = NeuralCpu::Detail::candidate_packed_panel_rows(
+        snapshot_.network(), inputs.size());
+    if (panel == 0u)
+        return train_batch_impl(inputs, targets, nullptr);
+    const NeuralCpu::Detail::BatchTrainingPath selection{
+        NeuralCpu::Detail::BatchAffinePath::PackedPair, panel};
+    return train_batch_impl(inputs, targets, &selection);
 }
 
 double NeuralCpu::Detail::TrainingAccess::train_batch_sample_major(
@@ -267,10 +273,7 @@ double NeuralCpu::Detail::TrainingAccess::train_batch_candidate(
     NeuralTrainingSession& session,
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& targets) {
-    const auto panel = candidate_packed_panel_rows(session.snapshot_.network(), inputs.size());
-    if (panel == 0u)
-        return train_batch_sample_major(session, inputs, targets);
-    return train_batch(session, inputs, targets, BatchAffinePath::PackedPair, panel);
+    return session.train_batch(inputs, targets);
 }
 
 double NeuralCpu::Detail::TrainingAccess::train_batch(

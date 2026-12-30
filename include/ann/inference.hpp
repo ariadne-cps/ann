@@ -36,7 +36,10 @@ namespace Ariadne::NeuralCpu {
 /** @brief Evaluate a frozen model on one finite input vector. */
 std::vector<double> infer(const NeuralParameterSnapshot& snapshot,
                           const std::vector<double>& input);
-/** @brief Evaluate independent input rows using the native CPU backend. */
+/** @brief Evaluate independent input rows using the native CPU backend.
+ *  Selects the bounded SIMD batch path for eligible runtime capabilities
+ *  and network/batch shapes; otherwise uses the sample-major E5 path.
+ */
 std::vector<std::vector<double>> infer_batch(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs);

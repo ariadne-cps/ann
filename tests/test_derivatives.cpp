@@ -806,12 +806,19 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                     inputs[n][k] = (static_cast<double>((k + n) % 13u) - 6.0) / 8.0;
             const auto expected = Batch::infer_batch_sample_major(snapshot, inputs);
             const auto actual = Batch::infer_batch_candidate(snapshot, inputs);
+            const auto production = NeuralExecutionSession(snapshot).infer_batch(inputs);
             ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+            ARIADNE_TESTING_EXPECT_EQUAL(production.size(), expected.size());
             for (std::size_t n = 0; n < expected.size(); ++n) {
                 ARIADNE_TESTING_EXPECT_EQUAL(actual.at(n).size(), expected[n].size());
-                for (std::size_t j = 0; j < expected[n].size(); ++j)
+                ARIADNE_TESTING_EXPECT_EQUAL(production.at(n).size(), expected[n].size());
+                for (std::size_t j = 0; j < expected[n].size(); ++j) {
+                    const auto reference = std::bit_cast<std::uint64_t>(expected[n][j]);
                     ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual.at(n).at(j)),
-                                                 std::bit_cast<std::uint64_t>(expected[n][j]));
+                                                 reference);
+                    ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(production.at(n).at(j)),
+                                                 reference);
+                }
             }
         }
     }

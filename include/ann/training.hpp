@@ -128,7 +128,10 @@ class NeuralTrainingSession {
     /** @brief Calculate sample-mean objective without updating anything. */
     double loss_batch(const std::vector<std::vector<double>>& inputs,
                       const std::vector<std::vector<double>>& targets) const;
-    /** @brief Evaluate loss and apply exactly one step; return pre-update loss. */
+    /** @brief Evaluate loss and apply exactly one step; return pre-update loss.
+     *  Uses the same bounded native CPU shape/capability dispatch as batch
+     *  inference, with the sample-major E5 path as the fallback.
+     */
     double train_batch(const std::vector<std::vector<double>>& inputs,
                        const std::vector<std::vector<double>>& targets);
 
