@@ -104,9 +104,11 @@ def main():
         parser.error("llvm-objdump or objdump is required")
 
     linked = run(loader_command, source, check=False)
+    # benchmark_engine requires at least three measured samples; the
+    # loader probe is not a timing campaign, so use the minimum valid count.
     command = [str(exe), "--shape", "pendulum", "--batch-size", "1",
                "--operation", "infer_batch", "--concurrency", "0",
-               "--warmups", "0", "--samples", "1"]
+               "--warmups", "0", "--samples", "3"]
     execution = run(command, source, env=env, check=False)
     output.mkdir(parents=True)
     (output / "linked-libraries.txt").write_text(linked.stdout + linked.stderr)
