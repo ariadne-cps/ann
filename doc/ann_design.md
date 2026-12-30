@@ -1236,7 +1236,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6a3 M3/Xeon evidence recorded and CI 18/18 green; E6b1 common layer-batch producer and panel workspace implemented, qualification pending; E6b2 inference and E6b3 training next |
+| E6 | Cache blocking, packing and shape dispatch | E6b1 CI 18/18 green; E6b2 private layer-major inference paths and network-level tests implemented; qualification pending; E6b3 training next |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -4194,3 +4194,42 @@ operation-local hidden-layer batch storage. E6b3 will reuse it for
 training traces while retaining the sample-major gradient accumulation
 and reverse order. E5 remains the public default pending E6c/E6d.
 No claim of engine speedup is made from the isolated affine evidence.
+
+
+### E6b2 experimental layer-batch inference (2026-12-30)
+
+Parent `7a80c609896af8d292d846915a00a1ab89108799`: all 18 returned CI checks successful.
+Private `Detail::infer_batch_with_path` exposes the explicit Direct
+(layer-major E5 arithmetic) and PackedPair experimental paths,
+using the shared E6b1 producer. The public infer_batch remains
+sample-major E5, providing an unchanged end-to-end control.
+Inputs are validated before forward execution. Two alternating
+contiguous hidden activation buffers are sized to batch times the
+largest hidden width of each parity, with checked size multiplication.
+Each active layer uses compact sample-major rows within its parity
+buffer. The original inputs and returned output rows are endpoints;
+no additional input copies or final output copy are needed. A
+single-layer network needs neither hidden buffer. One panel workspace
+is reused for every layer, and no parameters are retained between
+operations. Existing activation evaluation is shared with E5.
+Exceptions discard the operation-local buffers and result.
+
+The logical scratch element count for a nonempty batch B is
+B*(H0+H1) plus max_l(inputs_l*min(panel_rows,outputs_l)) for
+PackedPair only, excluding vector capacity/allocator overhead,
+caller inputs and returned results. Here H0 and H1 are the maximum
+hidden output widths of alternating layer indices. This is a
+deliberate increase over E5's single-row hidden scratch; E6c/E6d
+must account for memory and performance, not merely affine speedup.
+Empty batches return no rows without allocating hidden scratch.
+
+Network-level tests compare both experimental paths bitwise against
+public E5 inference for a single-layer model and a five-layer
+variable-width model using all five activation kinds, with empty,
+single, odd and batched inputs and several panel widths. Tests also
+exercise late-layer overflow in an odd sample, invalid input width,
+nonfinite input and zero packed panel limit. These are implemented
+tests, pending CI qualification. No public API or default selection
+has changed. E6b3 reuses the same layer producer for the existing
+training trace ownership and unchanged reverse reduction order.
+No local benchmark is requested at this point.

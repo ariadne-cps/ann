@@ -766,6 +766,65 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                 identity, Batch::BatchAffinePath::PackedPair, 1u, scratch));
     }
 
+    void test_layer_batch_inference() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        using Rows = std::vector<std::vector<double>>;
+        const NeuralNetwork network(7, {{19, NeuralActivation::Tanh},
+                                        {3, NeuralActivation::Softplus},
+                                        {23, NeuralActivation::Relu},
+                                        {11, NeuralActivation::Sigmoid},
+                                        {9, NeuralActivation::Identity}});
+        const auto snapshot = neural_initialize_parameters(network, 73u);
+        const NeuralExecutionSession session(snapshot);
+        const NeuralNetwork single_network(7, {{9, NeuralActivation::Identity}});
+        const auto single = neural_initialize_parameters(single_network, 91u);
+        const NeuralExecutionSession single_session(single);
+        for (std::size_t count: {0u, 1u, 3u, 16u}) {
+            Rows input(count, std::vector<double>(7u));
+            for (std::size_t n = 0; n < count; ++n)
+                for (std::size_t k = 0; k < input[n].size(); ++k)
+                    input[n][k] = (static_cast<double>((k + 3u * n) % 17u) - 8.0) / 8.0;
+            const auto compare = [&](const NeuralParameterSnapshot& model,
+                                     const NeuralExecutionSession& baseline) {
+                const auto expected = baseline.infer_batch(input);
+                for (auto path: {Batch::BatchAffinePath::Direct,
+                                 Batch::BatchAffinePath::PackedPair}) {
+                    for (std::size_t panel: {4u, 8u, 16u}) {
+                        const auto actual = Batch::infer_batch_with_path(model, input, path, panel);
+                        ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+                        for (std::size_t n = 0; n < expected.size(); ++n) {
+                            ARIADNE_TESTING_EXPECT_EQUAL(actual.at(n).size(), expected[n].size());
+                            for (std::size_t j = 0; j < expected[n].size(); ++j)
+                                ARIADNE_TESTING_EXPECT_EQUAL(
+                                    std::bit_cast<std::uint64_t>(actual.at(n).at(j)),
+                                    std::bit_cast<std::uint64_t>(expected[n][j]));
+                        }
+                    }
+                }
+            };
+            compare(snapshot, session);
+            compare(single, single_session);
+        }
+
+        // A later hidden layer must still detect overflow in the odd sample.
+        const NeuralParameterSnapshot huge(
+            NeuralNetwork(1, {{1, NeuralActivation::Identity}, {1, NeuralActivation::Identity}}),
+            {1.0, 0.0, 2.0, 0.0});
+        const Rows overflow{{0.0}, {1.0}, {1e308}};
+        const Rows wrong_width{{0.0}, {1.0, 2.0}};
+        const Rows nonfinite{{0.0}, {std::numeric_limits<double>::infinity()}};
+        for (auto path: {Batch::BatchAffinePath::Direct, Batch::BatchAffinePath::PackedPair}) {
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                Batch::infer_batch_with_path(huge, overflow, path, 4u));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_with_path(huge, wrong_width, path, 4u));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_with_path(huge, nonfinite, path, 4u));
+        }
+        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+            Batch::infer_batch_with_path(huge, {}, Batch::BatchAffinePath::PackedPair, 0u));
+    }
+
     void test_smooth_multilayer_finite_difference() {
         NeuralNetwork network(2, {
                                      {2,    NeuralActivation::Tanh},
@@ -882,6 +941,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_packed_affine_candidates);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_packed_affine_pair);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_forward_layer);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_layer_batch_inference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);

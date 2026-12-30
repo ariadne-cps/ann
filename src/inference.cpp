@@ -28,6 +28,7 @@
 
 #include "ann/inference.hpp"
 #include "dense_kernels.hpp"
+#include "batch_forward.hpp"
 #include "training_forward.hpp"
 
 #include <algorithm>
@@ -330,6 +331,63 @@ std::vector<std::vector<double>> infer_batch(
     LayerScratch scratch(snapshot.network());
     for (const auto& input: inputs)
         result.push_back(forward(snapshot, input, scratch));
+    return result;
+}
+
+std::vector<std::vector<double>> Detail::infer_batch_with_path(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    BatchAffinePath path, std::size_t panel_rows) {
+    if (path != BatchAffinePath::Direct && path != BatchAffinePath::PackedPair)
+        throw std::invalid_argument("Unknown batch affine path");
+    if (path == BatchAffinePath::PackedPair && panel_rows == 0u)
+        throw std::invalid_argument("Zero batch affine panel width");
+    for (const auto& input: inputs)
+        validate_input(snapshot.network(), input);
+    if (inputs.empty())
+        return {};
+
+    const auto samples = inputs.size();
+    const auto& layers = snapshot.network().layers();
+    const std::span<const double> parameters(snapshot.values());
+    // Each parity holds only the largest hidden layer of that parity.
+    // The original input and returned sample rows are the endpoints.
+    std::size_t widths[2]{0u, 0u};
+    for (std::size_t index = 0; index + 1u < layers.size(); ++index)
+        widths[index % 2u] = std::max(widths[index % 2u], layers[index].outputs);
+    std::vector<double> buffers[2];
+    for (std::size_t slot = 0; slot < 2u; ++slot) {
+        if (widths[slot] != 0u && samples > buffers[slot].max_size() / widths[slot])
+            throw std::length_error("Neural hidden batch workspace size overflow");
+        buffers[slot].resize(samples * widths[slot]);
+    }
+    std::vector<std::vector<double>> result;
+    result.reserve(samples);
+    for (std::size_t n = 0; n < samples; ++n)
+        result.emplace_back(snapshot.network().output_dimension());
+
+    ForwardPanelScratch scratch;
+    for (std::size_t index = 0; index < layers.size(); ++index) {
+        const auto& layer = layers[index];
+        const auto input_at = [&](std::size_t n) -> std::span<const double> {
+            if (index == 0u)
+                return inputs[n];
+            return std::span<const double>(buffers[(index - 1u) % 2u])
+                .subspan(n * layer.inputs, layer.inputs);
+        };
+        const auto output_at = [&](std::size_t n) -> std::span<double> {
+            if (index + 1u == layers.size())
+                return result[n];
+            return std::span<double>(buffers[index % 2u])
+                .subspan(n * layer.outputs, layer.outputs);
+        };
+        forward_batch_layer(
+            parameters.subspan(layer.weights_offset, layer.inputs * layer.outputs),
+            parameters.subspan(layer.biases_offset, layer.outputs),
+            layer.inputs, samples, input_at, output_at, output_at,
+            [&](double value) { return activate(layer.activation, value); },
+            path, panel_rows, scratch);
+    }
     return result;
 }
 

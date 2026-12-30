@@ -34,6 +34,7 @@
 #include <vector>
 
 #include "packed_affine.hpp"
+#include "ann/network.hpp"
 
 namespace Ariadne::NeuralCpu::Detail {
 
@@ -131,6 +132,15 @@ void forward_batch_layer(std::span<const double> weights,
             output[row] = activate(affine[row]);
     }
 }
+
+/** @brief Private explicit layer-batch inference path for tests and experiments.
+ *  Direct means the layer-batch traversal with E5 kernels, not the public
+ *  sample-major E5 baseline. No public backend selector is introduced.
+ */
+std::vector<std::vector<double>> infer_batch_with_path(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    BatchAffinePath path, std::size_t panel_rows);
 
 } // namespace Ariadne::NeuralCpu::Detail
 
