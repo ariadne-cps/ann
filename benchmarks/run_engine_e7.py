@@ -100,6 +100,20 @@ def normalized_commands(identity, harness):
     return result
 
 
+def require_equal_mapping(label, old, new):
+    # Report the exact differences without relaxing the matched-build gate.
+    differences = [
+        f"  {key}: E6={old[key]!r}; E7={new[key]!r}"
+        if key in old and key in new else
+        f"  {key}: E6={old[key]!r}; E7=<absent>" if key in old else
+        f"  {key}: E6=<absent>; E7={new[key]!r}"
+        for key in sorted(old.keys() | new.keys())
+        if key not in old or key not in new or old[key] != new[key]
+    ]
+    if differences:
+        raise RuntimeError(label + " differs:\n" + "\n".join(differences))
+
+
 def runtime_trees(root, ref):
     return {path: capture(["git", "rev-parse", f"{ref}:{path}"], root)
             for path in ("src", "include", "ss", "CMakeLists.txt")}
@@ -237,11 +251,15 @@ def main():
         raise RuntimeError("E7 runtime or dependency source differs from E7c2")
     if pins(old) != pins(new):
         raise RuntimeError("Dependency pins differ between builds")
-    for key in ("compiler", "compiler_version", "cmake_version", "cmake_configuration"):
+    for key in ("compiler", "compiler_version", "cmake_version"):
         if old[key] != new[key]:
-            raise RuntimeError(f"Build configuration differs: {key}")
-    if normalized_commands(old, harness) != normalized_commands(new, harness):
-        raise RuntimeError("Normalized engine compile commands differ")
+            raise RuntimeError(
+                f"Build configuration differs: {key}: E6={old[key]!r}; E7={new[key]!r}")
+    require_equal_mapping("CMake configuration", old["cmake_configuration"],
+                          new["cmake_configuration"])
+    require_equal_mapping("Normalized engine compile commands",
+                          normalized_commands(old, harness),
+                          normalized_commands(new, harness))
     for identity in builds.values():
         cache = Path(identity["executable"]).parents[1] / "CMakeCache.txt"
         entries = [line.split("=", 1)[1] for line in cache.read_text().splitlines()

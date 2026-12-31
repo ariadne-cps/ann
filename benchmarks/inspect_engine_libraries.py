@@ -49,7 +49,7 @@ def find_loaded_library(text, loader):
         for line in text.splitlines():
             if "ariadne-ann" not in line:
                 continue
-            for value in re.findall(r"(/[^\\s:]+libariadne-ann[^\\s:]*)", line):
+            for value in re.findall(r"(/[^\s:]+libariadne-ann[^\s:]*)", line):
                 value = value.rstrip("),;")
                 if value.endswith(".dylib"):
                     matches.add(str(Path(value).resolve()))
