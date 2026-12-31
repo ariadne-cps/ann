@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7a/b and E7c1/c2 implemented; Xeon E7d numerical fingerprints match, 43/47 case medians favor E7; wide Tanh training regressions remain; M3 evidence and targeted isolation pending |
+| E7 | Operator fusion and activation optimization | E7d matched M3 and Xeon evidence complete, 376/376 paired final-trial fingerprints match; 41/47 and 43/47 case medians favor E7, respectively; targeted wide Tanh regression isolation pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5704,3 +5704,120 @@ or benchmark protocol change in this evidence update.
 Parent `e3e48bd0b960e8daceb566bad31023cdaa61a4ae`: 18/18 CI checks successful.
 E7 remains open; no E8 advancement until regressions are
 investigated and host qualification is complete.
+
+### E7d2b M3 matched evidence and cross-host regression gate (2026-12-31)
+
+Parent `41c37e803a48307609260fc49107bb32798ea575`: 18/18
+CI checks successful at verification. Archive ann-e7-m3.tar.gz,
+independently computed SHA-256:
+`046168ef0ff77946067f56aaa802e8c8c8b2efb6c84879e2ebaefd7cae51cf29`.
+Reopened both M3 and Xeon archives and reconstructed all raw
+statistics and paired ratios. Both complete: 752 successful
+processes, 5264 measured trials and 376 matched pairs in total.
+All final-trial numerical fingerprints match within each host,
+including the epoch checkpoint fingerprints; no cross-host
+bitwise equivalence requirement. Independently checked CSV
+workload settings, raw trial ordinals, min/max/median/MAD/p95,
+path/panel markers, workload/dataset/result records, validation
+work, RSS records and per-case mode order, and matched normalized
+engine compile commands within each host. Checked before/after
+loader paths in the raw loader logs and manifest equality.
+The manifests agree on common harness SHA-256
+`76a4635b77455a4eaec7f1ab1a73a2c6481906aca003621ac8afb365246474f1`,
+hook SHA-256
+`a56a992108f7705c02fd14130d4db4f6388e7c89275c3fbe89679563315859f0`
+and runtime trees, whose IDs match the E6 and E7c2 GitHub trees.
+The collector hashes differ after the diagnostic/loader fix;
+the actual harness, workload and runtime tree identities do not.
+Executable/library hashes are manifest-reported, not independently
+recomputed from binaries, which are absent from the archives.
+
+M3: MacBook Air Mac15,13, Apple M3, 4 P + 4 E cores, 10 GPU cores,
+Metal 4, 24 GB unified memory, AppleClang 21.0.0, both Release
+-O3 -DNDEBUG and Ninja. E6 checkout d1efd040864f9e58244a7da7ee3555ff975cd117,
+E7 checkout 41c37e803a48307609260fc49107bb32798ea575. The macOS
+generator mismatch is resolved. AC power at both endpoints, low
+power mode off, no reported thermal/performance warning in
+endpoint snapshots. These are not continuous frequency or
+temperature measurements. No GPU execution is being measured.
+
+| Operation | M3 median E6/E7 | M3 wins | Xeon median E6/E7 | Xeon wins |
+|---|---:|---:|---:|---:|
+| Single inference | 1.06040x | 15/20 | 1.05338x | 17/20 |
+| Batch inference | 1.04778x | 60/64 | 1.05614x | 59/64 |
+| Batch VJP | 1.08383x | 19/20 | 1.09184x | 19/20 |
+| Training step | 1.04042x | 56/64 | 1.03467x | 53/64 |
+| Input Jacobian | 1.06471x | 7/8 | 1.06980x | 8/8 |
+| Fixed epochs | 1.01207x | 4/8 | 1.02347x | 4/8 |
+| Time to target | 1.04571x | 4/4 | 1.04546x | 4/4 |
+| All paired ratios | 1.04597x | 165/188 | 1.05192x | 164/188 |
+
+41/47 M3 case medians and 43/47 Xeon case medians exceed one.
+These are unweighted descriptive medians of heterogeneous paired
+time ratios, not application-wide weighted speedup.
+
+| Activation | M3 median E6/E7 | M3 wins | Xeon median E6/E7 | Xeon wins |
+|---|---:|---:|---:|---:|
+| Identity | 1.10622x | 23/24 | 1.16761x | 24/24 |
+| ReLU | 1.06373x | 36/36 | 1.15689x | 36/36 |
+| Tanh | 1.01953x | 64/80 | 1.02958x | 62/80 |
+| Sigmoid | 1.08154x | 24/24 | 1.04647x | 20/24 |
+| Softplus | 1.02708x | 18/24 | 1.03960x | 22/24 |
+
+M3 case medians below one, including near-parity cases:
+
+| Case | Median E6/E7 | Four round ratios |
+|---|---:|---|
+| Pendulum B1 Tanh single inference | 0.96997x | 1.06720, 0.93703, 0.93844, 1.00150 |
+| Multidimensional B64 Tanh five epochs | 0.99294x | 0.99218, 0.99077, 0.99582, 0.99370 |
+| Pendulum B16 Softplus training step | 0.99473x | 1.04086, 0.89346, 0.97222, 1.01724 |
+| Stress B64 Tanh batch inference | 0.99801x | 0.99600, 1.00003, 0.99452, 1.00050 |
+| Multidimensional B64 Tanh training step | 0.99935x | 1.00112, 0.99763, 1.00058, 0.99811 |
+| Stress B64 Tanh training step | 0.99954x | 1.00076, 1.00013, 0.99861, 0.99896 |
+
+The multidimensional epoch workload loses every round on both
+hosts: M3 approximately +0.71% time, Xeon +1.98% time from
+the paired median ratios. Quadrotor B64 Tanh training step
+loses all four Xeon rounds (+4.13% time), while M3 has 3/4
+wins and median 1.01350x. Cartpole fixed epochs improve on
+both hosts (all four rounds each); the target is reached in
+three epochs/48 updates on both, final M3 loss
+0.00063896866008017852, Xeon 0.00063896866008017862, equal
+within each host between builds. Fixed epochs complete five
+epochs/80 steps.
+
+M3 candidate-minus-E6 peak RSS differences range -784..+1264
+KiB, with medians +32 KiB for single/batch inference and
+training step, +16 KiB for batch VJP/Jacobian, +312 KiB
+for fixed epochs and +72 KiB for time-to-target.
+Stress B64 training step median RSS difference -760 KiB;
+multidimensional five epochs +552 KiB despite the logical
+trace reduction. RSS is a whole-process high-water mark with
+allocator/runtime/oracle effects and cannot establish the trace
+allocation peak or attribute the difference to a specific buffer.
+Retain allocator-accounting work in E12; investigate the epoch
+RSS increase if it recurs during targeted isolation.
+
+Decision: E7 numerical and full matched campaign evidence is
+complete on the two intended hosts, but E7 performance gate
+remains open. Do not repeat the entire 47-case campaign just
+to isolate the regressions. Next E7d3a prepare a focused same-host
+comparison of E6, E7c1 (8ef1d68215d64935547817a241636e9b6c22302a)
+and E7c2 (268a79da37e1b4a8f55961b03e0ba511098ebc8c), using the
+identical harness and independent Release worktrees; verify
+runtime trees, build settings, actual loaded library, raw
+statistics and fingerprints. Primary cases are Quadrotor B64
+Tanh training step and Multidimensional B64 Tanh five epochs,
+on both hosts. Include matched inference/training controls
+on the same wide geometries, Cartpole epoch positive control,
+Stress B64 Tanh near-parity cases, and focused ReLU/Identity
+positive and Softplus checks where useful to assess the tradeoff.
+Use six balanced permutations of the three build orders.
+Check short single-inference and narrow Softplus outliers with
+a focused repeat rather than assuming a causal explanation.
+Keep all results including adverse observations, no CI timing,
+no host-specific dispatch change or premature E8 advancement.
+If necessary, isolate earlier E7 changes or use the existing
+phase instrumentation in a separate diagnostic comparison.
+Do not identify panel epilogues as the cause until measured.
+No runtime change in this evidence update.
