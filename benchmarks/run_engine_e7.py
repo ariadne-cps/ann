@@ -332,24 +332,28 @@ def loader_probe(identity, output, label):
 
 
 def training_object(build):
-    # The compile database identifies the actual object of the unchanged
-    # training translation unit. Never select one by a recursive glob.
+    # The compiler's -o argument is relative to the command directory.
+    # CMake's optional output field may instead be build-root-relative
+    # (Unix Makefiles), so use it only as a consistency check.
     entries = [entry for entry in build["engine_compile_commands"]
                if Path(entry["file"]).name == "training.cpp"]
     if len(entries) != 1:
         raise RuntimeError("Expected one training translation unit")
     entry = entries[0]
     arguments = entry.get("arguments") or shlex.split(entry["command"])
+    if arguments.count("-o") != 1:
+        raise RuntimeError("Cannot identify training.cpp object output")
+    index = arguments.index("-o") + 1
+    if index == len(arguments):
+        raise RuntimeError("Missing training.cpp object output")
+    directory = Path(entry["directory"])
+    build_root = Path(build["executable"]).parents[1].resolve()
+    path = (directory / arguments[index]).resolve()
     output = entry.get("output")
-    if output is None:
-        if arguments.count("-o") != 1:
-            raise RuntimeError("Cannot identify training.cpp object output")
-        index = arguments.index("-o") + 1
-        if index == len(arguments):
-            raise RuntimeError("Missing training.cpp object output")
-        output = arguments[index]
-    path = (Path(entry["directory"]) / output).resolve()
-    if not path.is_file() or not path.is_relative_to(Path(build["executable"]).parents[1]):
+    if output is not None and path not in {
+            (directory / output).resolve(), (build_root / output).resolve()}:
+        raise RuntimeError(f"Inconsistent training.cpp object output: {output!r} vs {path}")
+    if not path.is_file() or not path.is_relative_to(build_root):
         raise RuntimeError(f"Training object is missing or outside its build: {path}")
     return path
 
