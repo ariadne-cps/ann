@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7a/b and E7c1/c2 implemented, E7c2 CI green; E7d1a/b common harness and paired collector implemented; local build and qualification pending |
+| E7 | Operator fusion and activation optimization | E7a/b and E7c1/c2 implemented; Xeon E7d numerical fingerprints match, 43/47 case medians favor E7; wide Tanh training regressions remain; M3 evidence and targeted isolation pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5633,3 +5633,74 @@ compilation, collector execution and measurements have not been
 performed by the agent. Next: collect the two host archives,
 verify qualification and address any numerical/performance
 regression before E8. E8-E12 and FP32-before-Metal remain in force.
+
+### E7d2a Xeon matched evidence; E7 gate remains open (2026-12-31)
+
+Archive ann-e7-xeon.tar.gz, independently computed SHA-256:
+`5fdbbc6f029cea2d89eab5886e0a48c44b8c34962c8936347128204c08066552`.
+E6 checkout d1efd040864f9e58244a7da7ee3555ff975cd117; E7
+checkout 7eaad1e9e572b71191368d9fb1be091e383ed551, runtime E7c2.
+Both use GCC 13.3 on Xeon W-2155, Release, Unix Makefiles.
+Manifest marks the campaign complete. Independently reconstructed
+the raw trial statistics from all 376 CSV/stderr pairs (2632
+measured trials), verified settings, dispatch markers, workload,
+dataset and result fingerprints, balanced per-case mode order,
+all 188 paired ratios, and loader log identities before/after.
+All 188 pairs match their reported numerical fingerprints,
+including epoch checkpoint fingerprints; these are the final
+verified trial fingerprints, not an independent cross-build
+oracle for every measured trial. Binary and library hashes are
+manifest-reported, not independently recomputed from binaries
+(which were not included in the archive).
+
+The unweighted median of the 188 paired E6/E7 time ratios is
+1.05192x; 164/188 ratios exceed one and 43/47 case medians
+exceed one. These heterogeneous case statistics are descriptive,
+not a workload-weighted application speedup.
+
+| Operation | Median E6/E7 | Wins |
+|---|---:|---:|
+| Single inference | 1.05338x | 17/20 |
+| Batch inference | 1.05614x | 59/64 |
+| Batch VJP | 1.09184x | 19/20 |
+| Training step | 1.03467x | 53/64 |
+| Input Jacobian | 1.06980x | 8/8 |
+| Fixed epochs | 1.02347x | 4/8 |
+| Time to target | 1.04546x | 4/4 |
+
+Identity 24/24 wins (median 1.16761x) and ReLU 36/36
+(1.15689x); Tanh 62/80 (1.02958x), Sigmoid 20/24
+(1.04647x), Softplus 22/24 (1.03960x).
+Four case medians below one:
+
+| Case | Median E6/E7 | Four round ratios |
+|---|---:|---|
+| Quadrotor B64 Tanh train step | 0.96034x | 0.9647, 0.9718, 0.9560, 0.9386 |
+| Multidimensional B64 Tanh five epochs | 0.98056x | 0.9975, 0.9669, 0.9834, 0.9777 |
+| Stress B64 Tanh train step | 0.99405x | 0.9972, 1.0110, 0.9856, 0.9909 |
+| Cartpole B64 Softplus train step | 0.99901x | 0.9823, 1.0042, 1.0355, 0.9938 |
+
+Quadrotor and multidimensional epochs lose all four rounds.
+Keep those as explicit regression investigation cases. Stress and
+Softplus are near parity in aggregate, not declared wins.
+Do not infer that the panel-local activation epilogue is the
+cause from the cumulative comparison. Isolate E7c2 versus E7c1
+and, if needed, individual E7 changes, preserving numerical
+checks and current E6 dispatch. Complete the M3 campaign with
+the same runtime sources and harness before final gate closure.
+Peak RSS median difference is zero for each operation group;
+this is not allocator accounting. Fixed-epoch workloads completed
+five epochs/80 updates each; target reached in three epochs/48
+updates with identical final loss 0.00063896866008017862.
+
+The M3 collector stopped before measurements on a genuine
+CMAKE_GENERATOR mismatch (E6 Unix Makefiles, E7 Ninja).
+Keep strict matched configuration checks. Use a fresh Ninja
+build directory for E6 while retaining the existing E7 Ninja
+build, with the same common hook and Release flags. The already
+collected Xeon archive need not be repeated solely because the
+diagnostic/loader parser fix was published afterward. No runtime
+or benchmark protocol change in this evidence update.
+Parent `e3e48bd0b960e8daceb566bad31023cdaa61a4ae`: 18/18 CI checks successful.
+E7 remains open; no E8 advancement until regressions are
+investigated and host qualification is complete.
