@@ -46,8 +46,9 @@
 #include <vector>
 
 #include "ariadne-ann.hpp"
-#include "../src/batch_forward.hpp"
-#include "../src/training_forward.hpp"
+#include "batch_forward.hpp"
+#include "training_forward.hpp"
+#include "ann/sha256.hpp"
 #include "ariadne-benchmarking.hpp"
 #include "threading/thread_manager.hpp"
 #include "threading/threading_command_line_interface.hpp"
@@ -125,6 +126,36 @@ struct Options {
     unsigned panel_rows = 16u;
     bool phase_diagnostics = false;
     bool raw_samples = false;
+    bool result_digest = false;
+    NeuralActivation hidden_activation = NeuralActivation::Tanh;
+};
+
+// Canonical binary64 bit fingerprints, computed outside Runner timings.
+// Lengths delimit rows and tensors; do not normalize signed zero.
+class ResultDigest {
+  public:
+    void integer(std::uint64_t value) { hash_.update_u64(value); }
+    void scalar(double value) { integer(std::bit_cast<std::uint64_t>(value)); }
+    void vector(const std::vector<double>& values) {
+        integer(static_cast<std::uint64_t>(values.size()));
+        for (double value: values)
+            scalar(value);
+    }
+    void rows(const std::vector<std::vector<double>>& values) {
+        integer(static_cast<std::uint64_t>(values.size()));
+        for (const auto& row: values)
+            vector(row);
+    }
+    void checkpoint(const NeuralTrainingCheckpoint& state) {
+        integer(static_cast<std::uint64_t>(state.steps));
+        vector(state.snapshot.values());
+        vector(state.first_moment);
+        vector(state.second_moment);
+    }
+    std::string finish() { return hash_.hex_digest(); }
+
+  private:
+    Ariadne::Detail::Sha256 hash_;
 };
 
 // One record per complete benchmark trial, not one record per batch.
@@ -138,7 +169,7 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
          const Options& selection) {
     std::vector<NeuralDenseLayerSpec> layers;
     for (const auto width: shape.hidden)
-        layers.push_back({width, NeuralActivation::Tanh});
+        layers.push_back({width, selection.hidden_activation});
     layers.push_back({shape.outputs, NeuralActivation::Identity});
     const auto initial = neural_initialize_parameters(
         NeuralNetwork(shape.inputs, layers), selection.seed);
@@ -158,6 +189,28 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
             targets[n][o] = std::tanh(inputs[n][o % shape.inputs] +
                                       0.3 * inputs[n][(o + 1u) % shape.inputs]);
     }
+    if (selection.result_digest) {
+        ResultDigest workload;
+        workload.integer(selection.seed);
+        workload.integer(static_cast<std::uint64_t>(shape.inputs));
+        workload.integer(static_cast<std::uint64_t>(layers.size()));
+        for (const auto& layer: layers) {
+            workload.integer(static_cast<std::uint64_t>(layer.outputs));
+            workload.integer(static_cast<std::uint64_t>(layer.activation));
+        }
+        workload.vector(initial.values());
+        workload.rows(inputs);
+        workload.rows(targets);
+        std::cerr << "hidden_activation," << neural_activation_name(selection.hidden_activation) << '\n'
+                  << "workload_sha256," << workload.finish() << '\n';
+    }
+    const auto emit_result = [&](const char* operation, auto append) {
+        if (selection.result_digest && selection.operation == operation) {
+            ResultDigest digest;
+            append(digest);
+            std::cerr << "result_sha256," << operation << ',' << digest.finish() << '\n';
+        }
+    };
     NeuralExecutionSession execution(initial);
     NeuralOptimizerOptions options;
     options.kind = NeuralOptimizerKind::AdamW;
@@ -249,6 +302,7 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                            throw std::runtime_error("E5 inference oracle bit mismatch");
                }
            });
+    emit_result("infer_batch", [&](ResultDigest& digest) { digest.rows(result); });
     const auto check_vector = [](const std::vector<double>& values, std::size_t count) {
         if (values.size() != count)
             throw std::runtime_error("invalid derivative or inference dimension");
@@ -260,6 +314,7 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         std::vector<double> output;
         report("infer_single", [&] { output = execution.infer(inputs.front()); Bench::keep_alive(output); },
                [] {}, [&] { check_vector(output, shape.outputs); });
+        emit_result("infer_single", [&](ResultDigest& digest) { digest.vector(output); });
         std::vector<std::vector<double>> jacobian;
         report("input_jacobian", [&] { jacobian = execution.input_jacobian(inputs.front()); Bench::keep_alive(jacobian); },
                [] {}, [&] {
@@ -268,6 +323,7 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                    for (const auto& row: jacobian)
                        check_vector(row, shape.inputs);
                });
+        emit_result("input_jacobian", [&](ResultDigest& digest) { digest.rows(jacobian); });
     }
     const std::vector<std::vector<double>> cotangents(batch, std::vector<double>(shape.outputs, 1.0));
     NeuralBatchGradientResult gradients;
@@ -280,6 +336,10 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
             throw std::runtime_error("invalid batch gradient rows");
         for (const auto& row: gradients.input_gradients)
             check_vector(row, shape.inputs);
+    });
+    emit_result("batch_vjp", [&](ResultDigest& digest) {
+        digest.rows(gradients.input_gradients);
+        digest.vector(gradients.parameter_gradient);
     });
     double loss = 0.0, reference_loss = 0.0;
     // The oracle session is not retained during measured training.
@@ -320,6 +380,10 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                        throw std::runtime_error("E5 training oracle bit mismatch");
                }
            });
+    emit_result("train_step", [&](ResultDigest& digest) {
+        digest.scalar(loss);
+        digest.checkpoint(trainer.export_checkpoint());
+    });
     if (selection.epochs != 0u && (selection.operation.empty() ||
                                    selection.operation == "train_epochs" ||
                                    selection.operation == "time_to_target")) {
@@ -339,6 +403,14 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         };
         const auto training = dataset(selection.dataset_size, selection.seed);
         const auto validation = dataset(256u, selection.seed ^ UINT64_C(0x9e3779b97f4a7c15));
+        if (selection.result_digest) {
+            ResultDigest dataset_digest;
+            dataset_digest.rows(training.first);
+            dataset_digest.rows(training.second);
+            dataset_digest.rows(validation.first);
+            dataset_digest.rows(validation.second);
+            std::cerr << "dataset_sha256," << dataset_digest.finish() << '\n';
+        }
         if (selection.forward_path == "candidate")
             std::cerr << "candidate_validation_panel_rows,"
                       << Batch::candidate_packed_panel_rows(
@@ -417,6 +489,13 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                 throw std::runtime_error("non-reproducible epoch trial");
             }
         });
+        emit_result(selection.target_loss > 0.0 ? "time_to_target" : "train_epochs",
+            [&](ResultDigest& digest) {
+                digest.scalar(initial_loss);
+                digest.scalar(final_loss);
+                digest.integer(static_cast<std::uint64_t>(completed_epochs));
+                digest.checkpoint(trainer.export_checkpoint());
+            });
         std::cerr << "validation," << shape.name << ',' << batch << ',' << selection.seed
                   << ',' << completed_epochs << ',' << steps << ',' << initial_loss
                   << ',' << final_loss << ',' << selection.dataset_size << ','
@@ -476,6 +555,21 @@ int main(int argc, const char* argv[]) {
                     throw std::invalid_argument("unknown forward path");
                 return [&selection, name] { selection.forward_path = name; };
             }));
+        parsers.append(make_valued_argument_parser(
+            "", "hidden-activation", "Homogeneous hidden activation (default tanh)",
+            [&selection](const String& value) -> VoidFunction {
+                const std::string name(value);
+                for (auto activation: {NeuralActivation::Identity, NeuralActivation::Relu,
+                                       NeuralActivation::Tanh, NeuralActivation::Sigmoid,
+                                       NeuralActivation::Softplus}) {
+                    if (name == neural_activation_name(activation))
+                        return [&selection, activation] { selection.hidden_activation = activation; };
+                }
+                throw std::invalid_argument("unknown hidden activation");
+            }));
+        parsers.append(make_unvalued_argument_parser(
+            "", "result-digest", "Emit canonical result and workload SHA-256 outside timing",
+            [&selection] { selection.result_digest = true; }));
         parsers.append(make_unvalued_argument_parser(
             "", "raw-samples", "Emit individual uninstrumented trial times and process metadata",
             [&selection] { selection.raw_samples = true; }));
@@ -539,6 +633,8 @@ int main(int argc, const char* argv[]) {
         }
         if (selection.target_loss > 0.0 && selection.epochs == 0u)
             throw std::invalid_argument("target loss requires an epoch budget");
+        if (selection.result_digest && selection.operation.empty())
+            throw std::invalid_argument("result digest requires one operation");
         if (selection.raw_samples && (selection.phase_diagnostics || selection.operation.empty()))
             throw std::invalid_argument("raw samples require one operation without phase diagnostics");
         if (selection.phase_diagnostics &&

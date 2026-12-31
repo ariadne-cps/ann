@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7a/b dispatch, E7c1 compact traces and E7c2 local affine/activation epilogues implemented; E7d matched local qualification pending |
+| E7 | Operator fusion and activation optimization | E7a/b and E7c1/c2 implemented, E7c2 CI green; E7d1a common activation-sensitive harness and cross-build result fingerprints implemented; collector and local qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5550,3 +5550,44 @@ a source-pinned matched Release qualification campaign on the current
 ARM64 and x86-64 hosts, including activation-sensitive and original
 workloads, with raw samples, numerical oracles and memory evidence.
 E8-E12 and FP32-before-Metal remain unchanged.
+
+### E7d1a common activation-sensitive qualification harness (2026-12-31)
+
+Parent `268a79da37e1b4a8f55961b03e0ba511098ebc8c`: 18/18 CI checks successful at
+preparation; no reported failure. The original engine benchmark uses
+Tanh hidden layers and Identity output exclusively. E7 must also
+exercise Identity, ReLU, Sigmoid and Softplus hidden layers, including
+the compact-trace exception for Softplus. Add an explicit
+--hidden-activation selector retaining Tanh as the default. Keep
+the original topology, input generation, loss and optimizer settings.
+
+Add optional --result-digest for a single selected operation.
+Outside Runner timing, emit canonical SHA-256 of exact binary64
+result bits, length-delimited tensors and checkpoint step count.
+Cover single/batch inference, input Jacobian, batch VJP (input and
+parameter gradients), one-step loss/parameters/both optimizer
+moments and fixed-epoch/target final loss/checkpoint. Also hash
+initial model/topology/input/target workload and epoch datasets.
+The digest describes the final verified trial, not an independent
+oracle for every measured sample; existing within-process checks
+remain enabled. Do not normalize signed zeros or compare timings
+when the paired numerical fingerprints differ.
+
+To compare new activation workloads against E6 without changing the
+historical numerical sources or maintaining a second harness,
+provide an opt-in standalone CMake project include
+benchmarks/e7_common_harness.cmake. In both separate clean worktree
+builds, it substitutes the identical current benchmark_engine.cpp
+in the existing benchmark target, using private headers and
+libraries from the checkout under test. Normal builds retain the
+ordinary target and default workload. The hook requires CMake
+3.19+, is not used by CI, and must be tested before collecting
+measurements. The collector will verify the compile-source path,
+matching compiler/configuration, pinned E6 and E7 runtime sources,
+actual loaded ANN library and binary/hash identities.
+
+Next implement the paired collector and document exact local build
+commands, preserving raw timing samples, numerical digests, RSS,
+host/GPU/energy metadata and balanced order. This increment is
+benchmark infrastructure only, not a runtime optimization or
+performance result; no benchmark execution in CI.
