@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d4b phase evidence complete; E7d5a four-build onset and code/page-fault diagnostic collector implemented; local evidence and performance gate pending |
+| E7 | Operator fusion and activation optimization | E7d5b onset localized to compact traces for Xeon optimizer anomaly, with reproducible additional minor faults and unchanged training object; controlled allocation experiment and performance qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -6242,3 +6242,116 @@ Do not treat instrumented timings as final performance evidence.
 No new runtime code, harness changes, host-specific dispatch,
 CI performance jobs or premature E8. E7-E12 and the approved
 FP32/accelerator roadmap remain in force.
+
+### E7d5b four-build onset and code/page-fault evidence (2026-12-31)
+
+Both supplied E7d5 archives were read directly; independently
+computed SHA-256:
+- Xeon: 1188a961920954a2fb3e8c96bbe7e955329f3029deb91c9271164afc7d51289d
+- M3: 0dcd65b472de0398b1d4a21b5038dd0ee193f292d946ac0463d113fd2cdde46c
+
+Both campaigns completed: 256 successful measured processes,
+1792 individual phase trials, 64 matched four-arm blocks.
+Reconstructed raw phase sums/residuals, total min/max/median/MAD/p95,
+all six elapsed contrasts and signed phase-median differences.
+Verified shape, parameter count, batch, seed, workers, sample/warmup
+counts, path and candidate markers, RSS, raw workload/result/dataset
+fingerprints and manifest equivalence across revisions, paths and
+rounds. Verified four balanced positions and all directed adjacent
+arm pairs per case. Fixed epochs report five epochs and 80 updates;
+every measured epoch trial has 80 training calls. Checked loader
+paths in raw before/after logs, matching manifest probes. The
+fingerprint is for the final verified trial. Both record the same
+common harness/hook hashes as E7d4; collectors differ due to the
+object-path fix. Both report empty inherited allocator environment.
+Executable, library and object hashes are reported by the
+collector; the actual binaries are not included. No claim of
+independent binary hashing or hermetic attestation.
+
+Xeon Quadrotor B64: pooled phase medians across 28 measured
+trials per revision/path (ms), and median whole-child minor faults
+across four processes per revision/path:
+
+| Path/revision | Forward | Reverse | Optimizer | Minor faults |
+|---|---:|---:|---:|---:|
+| Candidate E6 | .79926 | 1.81014 | .38950 | 1794.5 |
+| Candidate E7a | .73669 | 1.47762 | .36971 | 1793.5 |
+| Candidate E7b | .71827 | 1.57414 | .36715 | 1794 |
+| Candidate E7c1 | .78937 | 1.45825 | .66219 | 3794.5 |
+| E5 E6 | 1.10807 | 1.65982 | .35077 | 1793.5 |
+| E5 E7a | 1.10214 | 1.44318 | .35930 | 1794 |
+| E5 E7b | 1.09014 | 1.57187 | .36805 | 1794 |
+| E5 E7c1 | 1.09439 | 1.44986 | .66450 | 3795.5 |
+
+The optimizer anomaly begins at E7c1, not E7a or E7b.
+E7c1 versus E7b optimizer pooled median increases ~80.4%
+candidate and ~80.5% E5. Every paired optimizer difference
+is positive: +288.5..385.3 us candidate and +298.2..397.8 us
+E5. Whole-child minor fault differences are +2000..2001 and
++2001..2002 respectively, with zero major faults on Xeon.
+All eight E7b/c1 elapsed comparisons lose. E7a improves E6
+all eight times; E7b loses to E7a all eight times but does
+not exhibit the optimizer/fault discontinuity. M3 optimizer
+medians stay near .100 ms and Quadrotor faults near 640-650
+per child across the four revisions. One early M3 process is
+noisy; retain it and all other observations.
+
+Xeon emitted-code evidence: verified SHA-256 of every archived
+disassembly/symbol output and stderr against manifest, all
+commands successful. The training.cpp object SHA-256 is
+reported identical before/after and across all four revisions:
+a552ee34dfd04dd2735bba71c21986916bf8968bd1629f7de63ee09242805923.
+Independently compared relocation-aware object disassemblies:
+identical except the object filename header; object symbol
+tables identical. Linked train_batch_impl hot and cold bodies
+also have identical instruction/operand sequences after
+normalizing direct branch/call addresses to named targets and
+RIP-relative relocation displacements (including unnamed
+read-only-data offsets); 786 and 326 parsed instruction lines
+respectively. This does not independently verify bytes of
+referenced constants, all callees, dynamic binding or cache/
+layout effects. No evidence of changed optimizer instructions
+explains the onset; memory history becomes the priority.
+
+Xeon multidimensional B64 five epochs: E7c1 vs E7b loses all
+four rounds on both paths (paired median b/c1 .97882 candidate,
+.95578 E5). Added minor faults are +55545..55550 candidate
+and +61997..61998 E5 per whole child. Paired median phase
+deltas c1-b: forward +14.7801 ms, reverse -2.4191 ms candidate;
+forward +1.0809 ms, reverse +22.2069 ms E5. By contrast the
+single-step multidimensional workload has ~290 fewer faults
+and near-parity or improved c1 elapsed median vs b. Cartpole
+epoch control has fewer faults (~2289 candidate, ~150 E5)
+and improves c1 vs b in all eight comparisons. Thus do not
+infer a universal effect of compact storage. M3 multidimensional
+candidate epoch c1 versus b improves all four rounds, but c1
+RSS median 19736 KiB versus b 18032 KiB; candidate step
+20480 versus 19264 KiB. RSS is whole-process high-water,
+not allocation size or direct evidence of a leak. M3 data
+also show some major faults; do not compare OS fault counters
+as if their semantics were identical across hosts.
+
+Decision: E7c1 is the revision at which the Xeon optimizer
+and minor-fault discontinuities appear. Strong evidence for
+an indirect memory-management effect, not yet proof of
+mmap/threshold/reuse or phase-specific fault attribution.
+Next E7d6 prepare a narrowly scoped controlled Linux allocation
+experiment on E7b/E7c1 (Quadrotor step both paths, multidimensional
+epochs, Cartpole control). Use unchanged existing binaries,
+balanced matched arms and explicitly recorded per-child glibc
+allocator settings, default versus a fixed mmap threshold
+chosen to test the trace/parameter-size crossover, with no
+system-wide setting changes. Distinguish direct allocation
+evidence (e.g. separate mmap/munmap/brk tracing if locally
+available) from whole-child faults and instrumented phases.
+Do not use syscall-traced times as performance evidence; no
+privileged tooling required. Do not prescribe glibc environment
+settings in production. If evidence supports allocation-history
+causation, design reusable operation/session scratch or another
+shared, bounded lifetime solution preserving rollback, thread
+safety, numerical semantics and compact logical traces; qualify
+with uninstrumented matched runs. E7b reverse cost and c2
+epilogue cost remain separate issues. Do not repeat the broad
+matrix or advance to E8 before resolving the gate. No runtime
+change, CI performance run or host-specific dispatch in this
+increment.
