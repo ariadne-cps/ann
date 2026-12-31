@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d7a bounded trace reuse implemented; E7d7b matched default-allocator collector implemented; local performance qualification pending |
+| E7 | Operator fusion and activation optimization | E7d7c reusable-trace evidence complete on both hosts: Xeon allocation costs reduced, but multidimensional production epochs still regress; focused residual phase isolation and qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -6654,3 +6654,166 @@ execution and builds are pending. E7 gate remains open; assess
 whether lifetime reuse solves the observed allocation-sensitive
 regressions before widening scratch reuse or addressing E7b/c2
 residual costs. Preserve numerical contracts and all later gates.
+
+### E7d7c default-allocator reusable-trace evidence (2026-12-31)
+
+Both supplied archives read directly, independently computed SHA-256:
+- ann-e7-reuse-xeon.tar.gz:
+  1c07471efb3317e076058f1620234bb7388e70f02ffad202c7df48690a6fbb30
+- ann-e7-reuse-m3.tar.gz:
+  67028d2b24d376265d986681d07a679ca15096cc6d167b6af30e0fddf774972d
+
+Measured checkout `66f9bd62c90f579daafa998e7648d0e969d08fce`: 18/18
+CI checks successful at verification. Both campaigns complete:
+540 successful measured processes, 3780 individual uninstrumented
+timing trials, 180 matched three-arm blocks. Independently parsed
+all 540 CSV/stderr pairs, checked workload settings and parameter
+counts, path/SIMD/panel markers, raw sample identities, counts and
+positivity, reconstructed min/max/median/MAD/p95 and all 540
+pairwise ratios. Checked RSS and affinity/migration records, exact
+executed launch and case-traversal schedule, all six permutations,
+and raw workload/result/dataset fingerprints across arms, rounds
+and paths within each host. Each epoch trial's final verified record
+reports five epochs, 80 updates and 1024 examples. Fingerprints
+describe the last verified trial, not an independent oracle for
+every timed sample. Child resource counters are manifest-reported,
+not independently measured by this analysis.
+
+The three runtime tree sets match the GitHub trees of E6
+d1efd040864f9e58244a7da7ee3555ff975cd117, E7c2
+268a79da37e1b4a8f55961b03e0ba511098ebc8c and reuse
+ff4c7ff0c7bbceaa57e47c8b9a6b449a588d1c81, respectively.
+Common harness SHA-256
+76a4635b77455a4eaec7f1ab1a73a2c6481906aca003621ac8afb365246474f1,
+hook a56a992108f7705c02fd14130d4db4f6388e7c89275c3fbe89679563315859f0,
+collector cf8ccd58f03e9ef4cbd28d0273e57dadb68aa2e31300c93c4f820289d018988f
+agree between archives. Within each host, normalized compile
+commands, compiler version, CMake configuration and submodule
+SHAs/paths match (human-readable git-describe suffixes differ
+for some M3 submodules, not the pins). Checked distinct loaded
+ANN library paths and probe digests against raw before/after
+loader stderr and equal manifest probes. Binaries absent, so
+executable/library SHA-256 values are manifest-reported.
+
+Xeon W-2155 GCC 13.3, Unix Makefiles, schedutil. M3 MacBook Air
+Mac15,13, 4 P + 4 E cores, 10 GPU cores, Metal 4, 24 GB unified
+memory, AppleClang 21, Ninja; AC power and low power mode off,
+no reported thermal/performance warning in endpoint snapshots.
+Both Release -O3 -DNDEBUG, empty inherited allocator override
+environment. Endpoint energy records are not continuous frequency
+or thermal traces. CPU workloads only.
+
+Paired median ratios (wins out of six in parentheses). R is
+the bounded trace reuse runtime. Each ratio is independently
+aggregated from matched blocks, so medians are not multiplicative.
+
+| B64 workload/path | Xeon E6/c2 | Xeon c2/R | Xeon E6/R | M3 E6/c2 | M3 c2/R | M3 E6/R |
+|---|---:|---:|---:|---:|---:|---:|
+| Quadrotor Tanh step candidate | .98821 (2) | 1.01856 (5) | 1.00401 (4) | 1.01078 (5) | 1.00027 (3) | 1.01220 (6) |
+| Quadrotor Tanh step E5 | .98372 (0) | 1.01575 (4) | .99179 (1) | 1.01294 (5) | 1.00394 (4) | 1.01754 (6) |
+| Quadrotor Tanh epochs candidate | 1.12187 (6) | .98573 (2) | 1.10667 (6) | 1.00623 (6) | 1.00253 (6) | 1.00936 (6) |
+| Quadrotor Tanh epochs E5 | 1.08101 (6) | 1.03551 (5) | 1.13232 (6) | 1.01257 (5) | 1.00039 (3) | 1.01275 (6) |
+| Multidimensional Tanh step candidate | 1.00434 (5) | 1.04847 (6) | 1.05388 (6) | .99736 (1) | 1.00013 (3) | .99693 (1) |
+| Multidimensional Tanh step E5 | 1.03979 (6) | 1.03534 (5) | 1.08965 (5) | 1.00094 (5) | .99871 (1) | .99997 (3) |
+| Multidimensional Tanh epochs candidate | .98571 (0) | .99163 (1) | .97650 (0) | .99402 (0) | .99969 (2) | .99318 (1) |
+| Multidimensional Tanh epochs E5 | .97497 (1) | 1.05945 (6) | 1.03336 (6) | 1.00043 (4) | .99804 (0) | .99612 (1) |
+| Cartpole Tanh step candidate | 1.03703 (6) | 1.00469 (5) | 1.04756 (6) | 1.03514 (6) | .98834 (0) | 1.02547 (6) |
+| Cartpole Tanh step E5 | 1.03530 (4) | 1.01561 (4) | 1.04294 (5) | 1.03434 (6) | .98726 (1) | 1.02437 (6) |
+| Cartpole Tanh epochs candidate | 1.05377 (5) | 1.01106 (4) | 1.05790 (6) | 1.03204 (6) | .98763 (0) | 1.01930 (6) |
+| Cartpole Tanh epochs E5 | 1.03566 (6) | 1.00077 (3) | 1.04003 (6) | 1.03275 (6) | .99480 (0) | 1.02730 (6) |
+| Stress Tanh step candidate | 1.01650 (6) | 1.00026 (4) | 1.00794 (5) | 1.00045 (4) | 1.00068 (4) | 1.00017 (3) |
+| Cartpole ReLU step candidate | 1.15803 (5) | 1.00955 (4) | 1.16891 (5) | 1.03866 (6) | .99640 (1) | 1.03679 (6) |
+| Cartpole Identity step candidate | 1.09339 (6) | .99940 (3) | 1.08301 (6) | 1.04692 (6) | .99654 (0) | 1.04328 (6) |
+
+Aggregate paired ratio medians and wins (descriptive, not a
+workload-weighted application speedup):
+
+| Host/subset | E6/R | c2/R |
+|---|---:|---:|
+| Xeon all | 1.048679 (73/90) | 1.007117 (61/90) |
+| Xeon steps | 1.048059 (43/54) | 1.015148 (40/54) |
+| Xeon epochs | 1.057180 (30/36) | 1.003617 (21/36) |
+| M3 all | 1.012753 (69/90) | .998119 (28/90) |
+| M3 steps | 1.015330 (43/54) | .998184 (17/54) |
+| M3 epochs | 1.009796 (26/36) | .998038 (11/36) |
+
+Case medians favor R over E6 in 13/15 Xeon and 11/15 M3;
+favor R over c2 in 12/15 Xeon and 6/15 M3. Retain all
+observations, including one very slow early M3 E6 Quadrotor
+step; the candidate step ratio E6/R remains >1 in all rounds
+and the median is not dominated by that observation.
+
+Whole-child minor fault pooled medians on Xeon (six processes
+per cell, not paired deltas):
+
+| Case/path | E6 | c2 | R |
+|---|---:|---:|---:|
+| Quadrotor step candidate | 1796 | 3792.5 | 3324.5 |
+| Quadrotor step E5 | 1794.5 | 3792 | 3324 |
+| Quadrotor epochs candidate | 24006 | 64792 | 55387 |
+| Quadrotor epochs E5 | 28732.5 | 57427.5 | 64244 |
+| Multi step candidate | 15509 | 15218.5 | 14288.5 |
+| Multi step E5 | 15509 | 15218.5 | 14288 |
+| Multi epochs candidate | 257507 | 267447 | 249346 |
+| Multi epochs E5 | 255306 | 282995 | 249424 |
+
+Quadrotor cold step: paired c2->R fault reduction 468.5/468
+(candidate/E5), only ~23% of the earlier excess; paired
+R-E6 remains +1529/+1529.5 faults. Candidate cold step reaches
+near parity/slight gain vs E6, while E5 still loses 5/6
+(median +0.83% time). Quadrotor candidate epochs remain faster
+than E6 but c2->R loses 4/6 (median +1.45% time); E5 epochs
+improve despite additional faults. Hence reuse improves the
+cold-step time anomaly but does not eliminate the allocation
+discontinuity or establish optimizer-phase improvement.
+All Xeon major fault counts zero.
+
+Multidimensional Xeon: paired c2->R minor fault deltas
+-930 on both cold-step paths, -18101 candidate epochs and
+-33571 E5 epochs. Both cold steps improve; E5 epochs recover
+and beat E6 in all six rounds. Production candidate epochs
+still lose all six rounds vs E6 (median +2.41% time) and
+five vs c2 (median +0.84% time), despite fewer faults than
+either comparator. The six c2/R candidate ratios are
+1.00295, .99168, .98638, .99157, .99947, .98518; E6/R
+.98686, .97790, .97440, .97776, .97524, .97073.
+The residual time problem is not explained by whole-process
+minor fault totals alone. M3 candidate epochs still lose 5/6
+vs E6 (+0.69% time), E5 epochs also lose 5/6 (+0.39%).
+M3 Cartpole candidate epochs lose 6/6 vs c2 (+1.25% time)
+while retaining 6/6 wins vs E6. Cold ReLU/Identity controls
+retain cumulative gains on both hosts.
+
+M3 paired RSS medians R-c2 for Multi step -384 KiB on both
+paths, epochs -1872 KiB candidate and -408 KiB E5; R-E6
+still +808/+824 KiB steps and +544/+1224 KiB epochs.
+Stress step R-E6 -776 KiB M3, +562 KiB Xeon; Xeon Multi
+and Quadrotor paired RSS medians zero against both comparators.
+The retained vector deliberately lives longer than before.
+Whole-process RSS includes oracle, allocator and runtime effects;
+not an accounting of live scratch or a leak detector. Cold
+steps recreate sessions before each trial, while epoch trials
+include cold first step and 79 later updates, dataset handling
+and final validation; neither isolates warm update latency.
+
+Decision: retain bounded trace reuse as a promising portable
+increment, not yet a qualified E7 closure. Stop broad allocator
+policy exploration; do not extend every scratch buffer at once.
+Next run a narrowed version of the already available phase
+comparison (E6/c2/R, default allocator, same binaries and
+common harness): Quadrotor cold step both paths on Xeon,
+Multidimensional epochs both paths on both hosts, Cartpole
+epochs both paths as control, and Quadrotor candidate epochs
+on Xeon to inspect its incremental cost. Use matched balanced
+orders, phase and whole-child fault evidence; keep it separate
+from these uninstrumented results. Specifically test whether
+remaining Quadrotor optimizer/commit cost and the Multi
+candidate epoch forward/reverse/validation cost persist.
+If justified, refine scratch lifetimes or epilogue/reverse
+implementation narrowly, preserving compact layout, rollback,
+bounded ownership and numerical equivalence. Qualify changes
+with targeted default-allocator uninstrumented comparisons.
+No blanket reversion, host-specific allocator/dispatch policy,
+CI timing, external CPU backend or premature E8. E7b/c2
+residual costs remain open. No runtime change in this evidence
+update.
