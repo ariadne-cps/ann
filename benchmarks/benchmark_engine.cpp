@@ -262,6 +262,16 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         };
         const auto training = dataset(selection.dataset_size, selection.seed);
         const auto validation = dataset(256u, selection.seed ^ UINT64_C(0x9e3779b97f4a7c15));
+        if (selection.forward_path == "candidate")
+            std::cerr << "candidate_validation_panel_rows,"
+                      << Batch::candidate_packed_panel_rows(
+                             initial.network(), validation.first.size()) << '\n';
+        const auto validation_loss = [&] {
+            return selection.forward_path == "e5"
+                ? Batch::TrainingAccess::loss_batch_sample_major(
+                      trainer, validation.first, validation.second)
+                : trainer.loss_batch(validation.first, validation.second);
+        };
         double initial_loss = 0.0, final_loss = 0.0;
         std::size_t steps = 0u;
         unsigned completed_epochs = 0u;
@@ -281,18 +291,21 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                     const auto last = static_cast<Difference>(end);
                     const std::vector<std::vector<double>> x(training.first.begin() + first, training.first.begin() + last);
                     const std::vector<std::vector<double>> y(training.second.begin() + first, training.second.begin() + last);
-                    (void)trainer.train_batch(x, y);
+                    if (selection.forward_path == "e5")
+                        (void)Batch::TrainingAccess::train_batch_sample_major(trainer, x, y);
+                    else
+                        (void)trainer.train_batch(x, y);
                 }
                 ++completed_epochs;
                 if (selection.target_loss > 0.0)
-                    final_loss = trainer.loss_batch(validation.first, validation.second);
+                    final_loss = validation_loss();
             }
             if (selection.target_loss == 0.0)
-                final_loss = trainer.loss_batch(validation.first, validation.second);
+                final_loss = validation_loss();
             Bench::keep_alive(final_loss);
         }, [&] {
             trainer = NeuralTrainingSession(initial, options);
-            initial_loss = trainer.loss_batch(validation.first, validation.second);
+            initial_loss = validation_loss();
             final_loss = initial_loss;
             completed_epochs = 0u;
         }, [&] {
@@ -416,8 +429,15 @@ int main(int argc, const char* argv[]) {
         if (ThreadManager::instance().concurrency() != 0u)
             throw std::invalid_argument("Sequential baseline: use --concurrency 0");
         if (!selection.forward_path.empty()) {
-            if (selection.operation != "infer_batch" && selection.operation != "train_step")
-                throw std::invalid_argument("explicit forward path requires infer_batch or train_step");
+            const bool fixed_operation =
+                selection.operation == "infer_batch" || selection.operation == "train_step";
+            const bool epoch_operation =
+                selection.operation == "train_epochs" || selection.operation == "time_to_target";
+            if (!fixed_operation && !epoch_operation)
+                throw std::invalid_argument("explicit forward path requires a batch or epoch training operation");
+            if (epoch_operation && selection.forward_path != "e5" &&
+                selection.forward_path != "candidate")
+                throw std::invalid_argument("epoch training supports only e5 or candidate paths");
             std::cerr << "forward_path," << selection.forward_path << '\n'
                       << "panel_rows," << selection.panel_rows << '\n';
         }

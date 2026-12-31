@@ -78,6 +78,9 @@ struct TrainingAccess {
     static double train_batch_sample_major(NeuralTrainingSession& session,
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets);
+    static double loss_batch_sample_major(const NeuralTrainingSession& session,
+                              const std::vector<std::vector<double>>& inputs,
+                              const std::vector<std::vector<double>>& targets);
     static double train_batch_candidate(NeuralTrainingSession& session,
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets);

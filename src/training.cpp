@@ -269,6 +269,16 @@ double NeuralCpu::Detail::TrainingAccess::train_batch_sample_major(
     return session.train_batch_impl(inputs, targets, nullptr);
 }
 
+double NeuralCpu::Detail::TrainingAccess::loss_batch_sample_major(
+    const NeuralTrainingSession& session,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets) {
+    validate_training_batch(session.snapshot_.network(), session.loss_, inputs, targets);
+    const auto predictions = NeuralCpu::Detail::infer_batch_sample_major(
+        session.snapshot_, inputs);
+    return evaluate_predictions(session.loss_, predictions, targets, false).mean_loss;
+}
+
 double NeuralCpu::Detail::TrainingAccess::train_batch_candidate(
     NeuralTrainingSession& session,
     const std::vector<std::vector<double>>& inputs,

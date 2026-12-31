@@ -669,6 +669,66 @@ class TestTraining : public Testing::ContextFixture {
         }
     }
 
+    void test_multi_epoch_candidate_training() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        const NeuralNetwork network(7u, {{33u, NeuralActivation::Tanh},
+                                         {65u, NeuralActivation::Relu},
+                                         {9u, NeuralActivation::Identity}});
+        const auto initial = neural_initialize_parameters(network, 321u);
+        NeuralOptimizerOptions options;
+        options.kind = NeuralOptimizerKind::AdamW;
+        NeuralTrainingSession baseline(initial, options), candidate(initial, options);
+        std::vector<std::vector<double>> inputs(67u, std::vector<double>(7u));
+        std::vector<std::vector<double>> targets(67u, std::vector<double>(9u));
+        for (std::size_t n = 0; n < inputs.size(); ++n) {
+            for (std::size_t k = 0; k < inputs[n].size(); ++k)
+                inputs[n][k] = (static_cast<double>((k + 3u * n) % 17u) - 8.0) / 8.0;
+            for (std::size_t j = 0; j < targets[n].size(); ++j)
+                targets[n][j] = static_cast<double>((j + n) % 11u) / 10.0;
+        }
+        std::vector<std::vector<double>> validation_inputs(16u, std::vector<double>(7u));
+        std::vector<std::vector<double>> validation_targets(16u, std::vector<double>(9u));
+        for (std::size_t n = 0; n < validation_inputs.size(); ++n) {
+            for (std::size_t k = 0; k < validation_inputs[n].size(); ++k)
+                validation_inputs[n][k] = (static_cast<double>((k + n) % 13u) - 6.0) / 8.0;
+            for (std::size_t j = 0; j < validation_targets[n].size(); ++j)
+                validation_targets[n][j] = static_cast<double>((j + 2u * n) % 9u) / 8.0;
+        }
+        const auto compare = [this](const std::vector<double>& actual,
+                                    const std::vector<double>& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+            for (std::size_t i = 0; i < expected.size(); ++i)
+                ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual[i]),
+                                             std::bit_cast<std::uint64_t>(expected[i]));
+        };
+        for (unsigned epoch = 0; epoch < 5u; ++epoch) {
+            for (std::size_t begin = 0; begin < inputs.size(); begin += 8u) {
+                const auto end = std::min(begin + 8u, inputs.size());
+                const std::vector<std::vector<double>> batch_inputs(
+                    inputs.begin() + begin, inputs.begin() + end);
+                const std::vector<std::vector<double>> batch_targets(
+                    targets.begin() + begin, targets.begin() + end);
+                const auto expected_loss = Batch::TrainingAccess::train_batch_sample_major(
+                    baseline, batch_inputs, batch_targets);
+                const auto actual_loss = candidate.train_batch(batch_inputs, batch_targets);
+                ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual_loss),
+                                             std::bit_cast<std::uint64_t>(expected_loss));
+            }
+            const auto expected_validation = Batch::TrainingAccess::loss_batch_sample_major(
+                baseline, validation_inputs, validation_targets);
+            const auto actual_validation = candidate.loss_batch(
+                validation_inputs, validation_targets);
+            ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual_validation),
+                                         std::bit_cast<std::uint64_t>(expected_validation));
+            const auto expected = baseline.export_checkpoint();
+            const auto actual = candidate.export_checkpoint();
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.steps, expected.steps);
+            compare(actual.snapshot.values(), expected.snapshot.values());
+            compare(actual.first_moment, expected.first_moment);
+            compare(actual.second_moment, expected.second_moment);
+        }
+    }
+
     void test_batch_reduction_failure_is_atomic() {
         NeuralTrainingSession trainer(affine(0.0, 0.0), sgd());
         // Establish nonzero optimizer state without changing the weight:
@@ -776,6 +836,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_reuses_forward_semantics);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_layer_batch_training);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_production_training_dispatch);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_multi_epoch_candidate_training);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_batch_reduction_failure_is_atomic);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_frozen_derivative_checks_are_preserved);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_validation_and_failure_atomicity);

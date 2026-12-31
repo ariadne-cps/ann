@@ -579,3 +579,37 @@ experimental controls. E6c3b's focused M3 and Xeon evidence supports
 the current envelope, but this integration is not the E6d end-to-end
 performance qualification. Fixed-work, epoch/time-to-target and
 memory comparisons remain required; no benchmark runs in CI.
+
+
+### E6d matched E3/E5/production-dispatch qualification
+
+E6d compares the E3 reference, forced sample-major E5, and public
+automatic dispatch on the same host. It includes fixed batch inference
+and one-step training, fixed-epoch training, held-out time-to-target,
+and per-process peak RSS. The E3 checkout is pinned to
+54140748c435c0c85250be990f59247a9e08d11d; E5 and candidate use
+the same current Release binary, with --forward-path e5 and
+--forward-path candidate. Epoch datasets are exact multiples of the
+batch size. The E5 arm forces sample-major training and validation
+loss; the candidate arm uses public automatic dispatch for both.
+The collector requires bitwise-identical E5/candidate epoch outcomes.
+A censored target run is retained but is not reported as a successful
+time-to-target comparison.
+
+Create a separate E3 worktree and build both checkouts independently.
+CMake initializes only the dependencies required by each checkout:
+
+    git worktree add --detach ../ann-e3 54140748c435c0c85250be990f59247a9e08d11d
+    cmake -S ../ann-e3 -B ../ann-e3/build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --build ../ann-e3/build-release --parallel --target benchmark_engine
+    cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --build build-release --parallel --target benchmark_engine
+    python3 benchmarks/run_engine_dispatch.py --build-dir build-release --e3-build-dir ../ann-e3/build-release --output ../ann-e6d-m3
+    tar -czf ../ann-e6d-m3.tar.gz -C .. ann-e6d-m3
+
+Use a fresh output/archive stem on each host (for example
+ann-e6d-xeon). Default three balanced rounds; six rounds are
+available with --rounds 6. Keep M3 and Xeon evidence separate.
+Inspect all paired observations, adverse rounds, RSS and target
+censoring; process peak RSS is a high-water mark, not isolated
+operation allocation accounting. No performance execution in CI.

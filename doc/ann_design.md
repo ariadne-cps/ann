@@ -4693,3 +4693,47 @@ Extend the fixed E5 benchmark controls to epoch/time-to-target
 workloads before that campaign; ensure validation-loss evaluation
 uses the matching path in both arms. All performance measurements
 remain maintainer-local, never CI.
+
+
+### E6d1 matched E3/E5/automatic-dispatch qualification harness (2026-12-31)
+
+Parent 49b01a37a486accb426aabf57eae0718de873dd8: all 18 returned CI checks successful. E6c3d
+production batch dispatch is functionally qualified; this increment
+prepares, but does not execute, the maintainer-local performance gate.
+
+Add a fixed sample-major validation-loss entry point beside the
+existing fixed E5 training control. The engine benchmark accepts
+--forward-path e5 or candidate for train_epochs and time_to_target;
+E5 forces sample-major for every training batch and held-out validation
+evaluation, while candidate uses the public automatic dispatch for
+both. The CLI rejects experimental Direct and explicit PackedPair
+paths for epoch workloads. Candidate validation panel selection is
+recorded independently because the held-out batch size differs from
+the training batch. Add a five-epoch functional test over an evolving
+AdamW session, including eligible full batches and an odd E5 fallback
+tail, checking loss, validation loss, parameters and both optimizer
+moments bitwise after every epoch.
+
+Add benchmarks/run_engine_dispatch.py, a maintainer-only matched
+three-arm collector: E3 reference at
+54140748c435c0c85250be990f59247a9e08d11d, forced E5 and public
+candidate from the same current checkout. Fixed-work inference and
+one-step training cover eligible and fallback cases. Fixed-epoch
+training covers four representative topologies; time-to-target uses
+the established pendulum held-out workload. The epoch datasets are
+multiples of batch size. The collector records both build identities,
+submodule pins, compiler/configuration, executable and collector
+hashes, host/energy conditions, every CSV/stderr, paired timings and
+process peak RSS. Three cyclic process orders balance launch position.
+E5 and candidate must have identical initial/final held-out losses,
+completed epochs, steps and target status; target censoring is retained
+and cannot be presented as a successful time-to-target result. E3
+remains a performance reference, not a bitwise oracle for the new path.
+
+The local campaign is deliberately separate from CI. It does not
+introduce performance thresholds or claim speedup before M3 and Xeon
+archives are inspected. Compare only within each host. RSS is a
+process high-water mark, not isolated scratch/allocation accounting.
+The next gate is to run and analyze the campaign on the M3 and Xeon,
+retain every adverse observation, then decide whether E6d qualifies
+the production dispatch or requires further work.
