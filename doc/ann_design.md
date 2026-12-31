@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | Planned |
+| E7 | Operator fusion and activation optimization | E7a forward activation-row dispatch implemented; functional and matched local qualification pending; reverse dispatch and fusion follow |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5374,3 +5374,42 @@ Preserve the approved FP32-before-Metal roadmap, runtime-optional
 accelerator package acceptance and E7-E12 obligations. This
 increment updates the design and status only; no numerical code
 change and no performance runs in CI.
+
+### E7a homogeneous forward activation rows (2026-12-31)
+
+Parent `d1efd040864f9e58244a7da7ee3555ff975cd117`: 18/18 CI checks successful at
+preparation, no reported failure. Start E7 with a narrow, independently
+qualifiable optimization. The E6 forward paths currently dispatch
+activation through a scalar function-pointer table once per output
+element, even though a layer has a single activation. Select a
+specialized activation-row callable once per layer invocation instead;
+the layer-batch producer reuses that callable for all its sample rows.
+The same row implementation serves single/sample-major, Direct and
+PackedPair forward, with either aliased affine/output spans or disjoint
+preactivation/activation trace slices. Identity does no extra traversal
+when aliased and copies the original affine bits when traced. The
+other four activation formulas are unchanged, including ReLU's
+positive zero at the kink, stable sigmoid and softplus branches,
+and standard-library tanh. No approximation, fast-math, altered FMA
+order, removed affine check, device-specific duplication, or change
+to E6 shape policy. The reverse activation dispatch is deliberately
+unchanged for this increment. This is dispatch granularity and
+identity-traffic optimization, not a new activation approximation
+or fusion of the affine reduction.
+
+Extend the independent scalar-formula bitwise oracle across all five
+activation kinds, signed zeros, subnormals, smallest normal, moderate
+and extreme finite inputs, on single inference, public sample-major
+fallback and explicit Direct/PackedPair layer-batch paths. Existing
+mixed-activation trace and training oracles remain applicable.
+The direct producer test now supplies a row callback, retaining its
+existing traced/untraced, tail and overflow checks.
+
+Next: qualify CI, then hoist reverse activation selection and assess
+legal fusion opportunities without changing arithmetic/overflow
+semantics. Before E7 qualification, compare matched Release work
+against the E6 baseline at `d1efd040864f9e58244a7da7ee3555ff975cd117` on the maintainer's current
+ARM64 and x86-64 hosts, including activation-sensitive workloads and
+unchanged controls. Do not claim a performance improvement from source
+inspection. Preserve the FP32/accelerator roadmap and E8-E12 gates.
+No performance execution in CI.

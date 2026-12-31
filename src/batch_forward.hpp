@@ -64,7 +64,8 @@ class ForwardPanelScratch {
  *  Panel packing and reuse across a batch follow the macro/microkernel
  *  decomposition of @cite Goto2008AnatomyGEMM and @cite VanZee2015BLIS.
  *  Unlike general GEMM, each output uses ordered checked FMA starting
- *  from its bias. Activation is supplied by the existing engine.
+ *  from its bias. The existing engine supplies one activation-row
+ *  callable, selected once for the layer, rather than a scalar callback.
  *
  *  InputAt, AffineAt and OutputAt return spans for a given sample.
  *  AffineAt may designate the same row as OutputAt (untraced), or a
@@ -128,8 +129,7 @@ void forward_batch_layer(std::span<const double> weights,
     for (std::size_t n = 0; n < samples; ++n) {
         const auto affine = affine_at(n);
         auto output = output_at(n);
-        for (std::size_t row = 0; row < rows; ++row)
-            output[row] = activate(affine[row]);
+        activate(std::span<const double>(affine), output);
     }
 }
 

@@ -49,20 +49,47 @@ double sigmoid(double x) {
     return exp_x / (1.0 + exp_x);
 }
 
-// Activation dispatch is a table lookup: NeuralNetwork validates every layer
-// activation at construction, so no defensive default branch is needed here.
-double activate(NeuralActivation activation, double x) {
-    static constexpr double (*const table[])(double) = {
-        [](double v) { return v; },
-        [](double v) { return v > 0.0 ? v : 0.0; },
-        [](double v) { return std::tanh(v); },
-        [](double v) { return sigmoid(v); },
-        [](double v) {
-            return v > 0.0 ? v + std::log1p(std::exp(-v))
-                           : std::log1p(std::exp(v));
-        },
-    };
-    return table[static_cast<unsigned>(activation)](x);
+/** @brief Apply one homogeneous activation row, in-place or into a trace slice.
+ *  E7 moves activation selection outside the element loop without changing
+ *  any scalar formula, affine rounding, or intermediate finiteness check.
+ *  Identity preserves every bit and does not traverse an aliased row.
+ *  The remaining loops are specialized by activation, not by CPU or
+ *  forward producer. No approximate transcendental implementation is used.
+ */
+template<NeuralActivation Activation>
+void activate_row(std::span<const double> affine, std::span<double> output) {
+    if constexpr (Activation == NeuralActivation::Identity) {
+        if (affine.data() != output.data())
+            std::copy(affine.begin(), affine.end(), output.begin());
+    } else {
+        for (std::size_t i = 0; i < affine.size(); ++i) {
+            const double v = affine[i];
+            if constexpr (Activation == NeuralActivation::Relu)
+                output[i] = v > 0.0 ? v : 0.0;
+            else if constexpr (Activation == NeuralActivation::Tanh)
+                output[i] = std::tanh(v);
+            else if constexpr (Activation == NeuralActivation::Sigmoid)
+                output[i] = sigmoid(v);
+            else {
+                static_assert(Activation == NeuralActivation::Softplus);
+                output[i] = v > 0.0 ? v + std::log1p(std::exp(-v))
+                                    : std::log1p(std::exp(v));
+            }
+        }
+    }
+}
+
+using ActivationRow = void (*)(std::span<const double>, std::span<double>);
+
+ActivationRow select_activation_row(NeuralActivation activation) {
+    switch (activation) {
+        case NeuralActivation::Identity: return activate_row<NeuralActivation::Identity>;
+        case NeuralActivation::Relu: return activate_row<NeuralActivation::Relu>;
+        case NeuralActivation::Tanh: return activate_row<NeuralActivation::Tanh>;
+        case NeuralActivation::Sigmoid: return activate_row<NeuralActivation::Sigmoid>;
+        case NeuralActivation::Softplus: return activate_row<NeuralActivation::Softplus>;
+        default: throw std::invalid_argument("Unknown neural activation");
+    }
 }
 
 double activation_derivative(NeuralActivation activation,
@@ -173,8 +200,7 @@ void forward_layer(const std::vector<double>& parameters,
     // their dedicated trace slice.
     const auto affine_output = preactivation.empty() ? next : preactivation;
     DenseKernel::affine_rows_native(layer_weights, current, layer_biases, affine_output);
-    for (std::size_t output = 0; output < layer.outputs; ++output)
-        next[output] = activate(layer.activation, affine_output[output]);
+    select_activation_row(layer.activation)(affine_output, next);
 }
 
 /** @brief Two disjoint, operation-local buffers for hidden-layer values.
@@ -401,7 +427,7 @@ std::vector<std::vector<double>> Detail::infer_batch_with_path(
             parameters.subspan(layer.weights_offset, layer.inputs * layer.outputs),
             parameters.subspan(layer.biases_offset, layer.outputs),
             layer.inputs, samples, input_at, output_at, output_at,
-            [&](double value) { return activate(layer.activation, value); },
+            select_activation_row(layer.activation),
             path, panel_rows, scratch);
     }
     return result;
@@ -546,7 +572,7 @@ void forward_traced_batch(const NeuralParameterSnapshot& snapshot,
             parameters.subspan(layer.weights_offset, layer.inputs * layer.outputs),
             parameters.subspan(layer.biases_offset, layer.outputs),
             layer.inputs, inputs.size(), input_at, affine_at, output_at,
-            [&](double value) { return activate(layer.activation, value); },
+            select_activation_row(layer.activation),
             path, panel_rows, scratch);
     }
 }

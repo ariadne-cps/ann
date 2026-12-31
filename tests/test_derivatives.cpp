@@ -713,6 +713,11 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                         input[n][k] = (static_cast<double>((k + 3u * n) % 11u) - 5.0) / 16.0;
                 Rows reference(samples, std::vector<double>(rows));
                 const auto activate = [](double x) { return std::tanh(x); };
+                const auto activate_row = [&](std::span<const double> affine,
+                                              std::span<double> output) {
+                    for (std::size_t j = 0; j < affine.size(); ++j)
+                        output[j] = activate(affine[j]);
+                };
                 for (std::size_t n = 0; n < samples; ++n)
                     Kernel::affine_rows_scalar(weights, input[n], biases, reference[n]);
                 for (auto path: {Batch::BatchAffinePath::Direct,
@@ -724,7 +729,7 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                             [&](std::size_t n) { return std::span<const double>(input[n]); },
                             [&](std::size_t n) { return std::span<double>(traced ? pre[n] : output[n]); },
                             [&](std::size_t n) { return std::span<double>(output[n]); },
-                            activate, path, panel, scratch);
+                            activate_row, path, panel, scratch);
                         if (path == Batch::BatchAffinePath::PackedPair && samples != 0u)
                             retained = std::max(retained, width * panel);
                         ARIADNE_TESTING_EXPECT_EQUAL(scratch.retained_elements(), retained);
@@ -748,7 +753,11 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         Rows output(3u, std::vector<double>(1u));
         const auto x = [&](std::size_t n) { return std::span<const double>(input[n]); };
         const auto y = [&](std::size_t n) { return std::span<double>(output[n]); };
-        const auto identity = [](double v) { return v; };
+        const auto identity = [](std::span<const double> affine,
+                                 std::span<double> result) {
+            if (affine.data() != result.data())
+                std::copy(affine.begin(), affine.end(), result.begin());
+        };
         for (auto path: {Batch::BatchAffinePath::Direct, Batch::BatchAffinePath::PackedPair}) {
             ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
                 Batch::forward_batch_layer(weights, biases, 2u, 3u, x, y, y,
@@ -915,6 +924,64 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         }
     }
 
+
+    void test_activation_row_scalar_contract() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        const double tiny = std::numeric_limits<double>::denorm_min();
+        const double normal = std::numeric_limits<double>::min();
+        const double large = std::numeric_limits<double>::max();
+        const std::vector<double> biases{
+            -large, -1000.0, -1.0, -normal, -tiny, -0.0, 0.0,
+            tiny, normal, 1.0, 1000.0, large};
+        const auto reference = [](NeuralActivation activation, double v) {
+            switch (activation) {
+                case NeuralActivation::Identity: return v;
+                case NeuralActivation::Relu: return v > 0.0 ? v : 0.0;
+                case NeuralActivation::Tanh: return std::tanh(v);
+                case NeuralActivation::Sigmoid: {
+                    if (v >= 0.0)
+                        return 1.0 / (1.0 + std::exp(-v));
+                    const double e = std::exp(v);
+                    return e / (1.0 + e);
+                }
+                case NeuralActivation::Softplus:
+                    return v > 0.0 ? v + std::log1p(std::exp(-v))
+                                   : std::log1p(std::exp(v));
+                default: throw std::invalid_argument("Unknown test activation");
+            }
+        };
+        const std::vector<std::vector<double>> inputs{{1.0}, {1.0}, {1.0}};
+        for (auto activation: {NeuralActivation::Identity, NeuralActivation::Relu,
+                               NeuralActivation::Tanh, NeuralActivation::Sigmoid,
+                               NeuralActivation::Softplus}) {
+            // Ordered FMA(-0, 1, bias) retains a negative-zero bias.
+            std::vector<double> parameters(biases.size(), -0.0);
+            parameters.insert(parameters.end(), biases.begin(), biases.end());
+            const NeuralParameterSnapshot snapshot(
+                NeuralNetwork(1u, {{biases.size(), activation}}), parameters);
+            const NeuralExecutionSession session(snapshot);
+            const auto single = session.infer(inputs[0]);
+            const auto sample_major = session.infer_batch(inputs);
+            const auto direct = Batch::infer_batch_with_path(
+                snapshot, inputs, Batch::BatchAffinePath::Direct, 4u);
+            const auto packed = Batch::infer_batch_with_path(
+                snapshot, inputs, Batch::BatchAffinePath::PackedPair, 4u);
+            for (std::size_t j = 0; j < biases.size(); ++j) {
+                const double affine = std::fma(-0.0, 1.0, biases[j]);
+                const auto expected = std::bit_cast<std::uint64_t>(reference(activation, affine));
+                ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(single.at(j)), expected);
+                for (std::size_t n = 0; n < inputs.size(); ++n) {
+                    ARIADNE_TESTING_EXPECT_EQUAL(
+                        std::bit_cast<std::uint64_t>(sample_major.at(n).at(j)), expected);
+                    ARIADNE_TESTING_EXPECT_EQUAL(
+                        std::bit_cast<std::uint64_t>(direct.at(n).at(j)), expected);
+                    ARIADNE_TESTING_EXPECT_EQUAL(
+                        std::bit_cast<std::uint64_t>(packed.at(n).at(j)), expected);
+                }
+            }
+        }
+    }
+
     void test_relu_kink_and_stable_derivatives() {
         NeuralExecutionSession relu(NeuralParameterSnapshot(
             NeuralNetwork(1, {
@@ -1003,6 +1070,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_activation_row_scalar_contract);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);
     return Ariadne::Testing::run_logging_suite(ariadne_test_suite, argc, argv);
