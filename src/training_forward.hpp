@@ -28,6 +28,7 @@
 #ifndef ARIADNE_ANN_TRAINING_FORWARD_HPP
 #define ARIADNE_ANN_TRAINING_FORWARD_HPP
 
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -73,6 +74,25 @@ struct BatchTrainingPath {
     std::size_t panel_rows;
 };
 
+/** @brief Optional diagnostic phase totals for one or more training steps.
+ *  Durations are accumulated in nanoseconds only when explicitly requested
+ *  by the maintainer benchmark; ordinary production execution has no clocks.
+ */
+struct TrainingPhaseTimings {
+    std::uint64_t traced_forward_packing_ns = 0u;
+    std::uint64_t loss_cotangent_ns = 0u;
+    std::uint64_t reverse_sweep_ns = 0u;
+    std::uint64_t optimizer_update_commit_ns = 0u;
+};
+
+/** @brief Internal training-gradient entry point with optional phase timing. */
+std::vector<double> parameter_gradient_with_predictions_diagnostic(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents,
+    const BatchTrainingPath* path,
+    TrainingPhaseTimings& timings);
+
 /** @brief Private test/benchmark access; not installed as a public selector. */
 struct TrainingAccess {
     static double train_batch_sample_major(NeuralTrainingSession& session,
@@ -88,6 +108,10 @@ struct TrainingAccess {
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets,
                               BatchAffinePath path, std::size_t panel_rows);
+    static double train_batch_diagnostic(NeuralTrainingSession& session,
+                              const std::vector<std::vector<double>>& inputs,
+                              const std::vector<std::vector<double>>& targets,
+                              bool candidate, TrainingPhaseTimings& timings);
 };
 
 } // namespace Detail

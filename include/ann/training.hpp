@@ -39,6 +39,7 @@ namespace Ariadne {
 namespace NeuralCpu::Detail {
 struct TrainingAccess;
 struct BatchTrainingPath;
+struct TrainingPhaseTimings;
 }
 
 /** @brief Loss summed over output components and averaged over samples. */
@@ -139,7 +140,8 @@ class NeuralTrainingSession {
     friend struct NeuralCpu::Detail::TrainingAccess;
     double train_batch_impl(const std::vector<std::vector<double>>& inputs,
                             const std::vector<std::vector<double>>& targets,
-                            const NeuralCpu::Detail::BatchTrainingPath* path);
+                            const NeuralCpu::Detail::BatchTrainingPath* path,
+                            NeuralCpu::Detail::TrainingPhaseTimings* phase_timings = nullptr);
 
     NeuralParameterSnapshot snapshot_;
     NeuralOptimizerOptions options_;

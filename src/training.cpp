@@ -29,6 +29,7 @@
 #include "ann/training.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -295,10 +296,25 @@ double NeuralCpu::Detail::TrainingAccess::train_batch(
     return session.train_batch_impl(inputs, targets, &selection);
 }
 
+double NeuralCpu::Detail::TrainingAccess::train_batch_diagnostic(
+    NeuralTrainingSession& session,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets,
+    bool candidate, TrainingPhaseTimings& timings) {
+    if (!candidate)
+        return session.train_batch_impl(inputs, targets, nullptr, &timings);
+    const auto panel = candidate_packed_panel_rows(session.snapshot_.network(), inputs.size());
+    if (panel == 0u)
+        return session.train_batch_impl(inputs, targets, nullptr, &timings);
+    const BatchTrainingPath selection{BatchAffinePath::PackedPair, panel};
+    return session.train_batch_impl(inputs, targets, &selection, &timings);
+}
+
 double NeuralTrainingSession::train_batch_impl(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& targets,
-    const NeuralCpu::Detail::BatchTrainingPath* path) {
+    const NeuralCpu::Detail::BatchTrainingPath* path,
+    NeuralCpu::Detail::TrainingPhaseTimings* phase_timings) {
     if (steps_ == std::numeric_limits<std::size_t>::max())
         throw std::overflow_error("Neural optimizer step count overflow");
     NeuralExecutionSession execution(snapshot_);
@@ -309,11 +325,16 @@ double NeuralTrainingSession::train_batch_impl(
         mean_loss = evaluated.mean_loss;
         return std::move(evaluated.output_cotangents);
     };
-    auto parameter_gradient = path
-        ? NeuralCpu::Detail::parameter_gradient_with_predictions_with_path(
-              execution.snapshot(), inputs, cotangents, path->affine, path->panel_rows)
-        : NeuralCpu::parameter_gradient_with_predictions(
-              execution.snapshot(), inputs, cotangents);
+    auto parameter_gradient = phase_timings
+        ? NeuralCpu::Detail::parameter_gradient_with_predictions_diagnostic(
+              execution.snapshot(), inputs, cotangents, path, *phase_timings)
+        : path
+            ? NeuralCpu::Detail::parameter_gradient_with_predictions_with_path(
+                  execution.snapshot(), inputs, cotangents, path->affine, path->panel_rows)
+            : NeuralCpu::parameter_gradient_with_predictions(
+                  execution.snapshot(), inputs, cotangents);
+    using Clock = std::chrono::steady_clock;
+    const auto optimizer_started = phase_timings ? Clock::now() : Clock::time_point{};
     auto updated = snapshot_.export_values();
     auto first = first_moment_;
     auto second = second_moment_;
@@ -361,6 +382,10 @@ double NeuralTrainingSession::train_batch_impl(
     first_moment_.swap(first);
     second_moment_.swap(second);
     steps_ = next_step;
+    if (phase_timings)
+        phase_timings->optimizer_update_commit_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - optimizer_started).count());
     return mean_loss;
 }
 

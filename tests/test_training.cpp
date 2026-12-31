@@ -732,6 +732,43 @@ class TestTraining : public Testing::ContextFixture {
         }
     }
 
+
+    void test_training_phase_diagnostics() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        const NeuralNetwork network(32u, {{64u, NeuralActivation::Tanh},
+                                          {64u, NeuralActivation::Tanh},
+                                          {8u, NeuralActivation::Identity}});
+        const auto initial = neural_initialize_parameters(network, 456u);
+        NeuralOptimizerOptions options;
+        options.kind = NeuralOptimizerKind::AdamW;
+        NeuralTrainingSession baseline(initial, options), candidate(initial, options);
+        std::vector<std::vector<double>> inputs(8u, std::vector<double>(32u, 0.125));
+        std::vector<std::vector<double>> targets(8u, std::vector<double>(8u, 0.25));
+        Batch::TrainingPhaseTimings baseline_timings{}, candidate_timings{};
+        const auto expected = Batch::TrainingAccess::train_batch_diagnostic(
+            baseline, inputs, targets, false, baseline_timings);
+        const auto actual = Batch::TrainingAccess::train_batch_diagnostic(
+            candidate, inputs, targets, true, candidate_timings);
+        ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual),
+                                     std::bit_cast<std::uint64_t>(expected));
+        const auto expected_checkpoint = baseline.export_checkpoint();
+        const auto actual_checkpoint = candidate.export_checkpoint();
+        ARIADNE_TESTING_EXPECT_EQUAL(actual_checkpoint.snapshot.values(),
+                                     expected_checkpoint.snapshot.values());
+        ARIADNE_TESTING_EXPECT_EQUAL(actual_checkpoint.first_moment,
+                                     expected_checkpoint.first_moment);
+        ARIADNE_TESTING_EXPECT_EQUAL(actual_checkpoint.second_moment,
+                                     expected_checkpoint.second_moment);
+        ARIADNE_TESTING_PROVE(baseline_timings.traced_forward_packing_ns > 0u);
+        ARIADNE_TESTING_PROVE(baseline_timings.loss_cotangent_ns > 0u);
+        ARIADNE_TESTING_PROVE(baseline_timings.reverse_sweep_ns > 0u);
+        ARIADNE_TESTING_PROVE(baseline_timings.optimizer_update_commit_ns > 0u);
+        ARIADNE_TESTING_PROVE(candidate_timings.traced_forward_packing_ns > 0u);
+        ARIADNE_TESTING_PROVE(candidate_timings.loss_cotangent_ns > 0u);
+        ARIADNE_TESTING_PROVE(candidate_timings.reverse_sweep_ns > 0u);
+        ARIADNE_TESTING_PROVE(candidate_timings.optimizer_update_commit_ns > 0u);
+    }
+
     void test_batch_reduction_failure_is_atomic() {
         NeuralTrainingSession trainer(affine(0.0, 0.0), sgd());
         // Establish nonzero optimizer state without changing the weight:
@@ -840,6 +877,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_layer_batch_training);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_production_training_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_multi_epoch_candidate_training);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_phase_diagnostics);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_batch_reduction_failure_is_atomic);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_frozen_derivative_checks_are_preserved);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_validation_and_failure_atomicity);

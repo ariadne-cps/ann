@@ -4948,3 +4948,25 @@ same six-round balanced order on Xeon. Do not infer a root cause
 from the current aggregate timings and do not add per-host duplicate
 kernels. E6d remains open pending this diagnosis and subsequent
 qualification.
+
+
+### E6d4a internal training phase timing primitives (2026-12-31)
+
+Parent `c0733ea267b477a0780638859813d64fea468d31`: at preparation E6d3 CI had 14 successful checks,
+four pending and no failures.
+
+Add optional internal-only phase timing for the training gradient
+pipeline: traced forward/packing (including trace allocation and
+input validation), loss/cotangent callback, reverse sweep (including
+reverse scratch), and optimizer update/commit. Timers are activated
+only by a private diagnostic entry point; public APIs and ordinary
+production execution do not read clocks. The diagnostic entry point
+supports both fixed sample-major E5 and the current automatic candidate.
+A functional test compares loss, parameters and optimizer moments
+bitwise between the two diagnostic paths and verifies all phase
+timers are populated.
+
+This commit adds only private timing primitives and their functional
+test. The maintainer benchmark CLI, raw per-sample records and
+Xeon-focused collector follow in the next increment. No performance
+claim or production policy change is made. E6d remains open.

@@ -32,6 +32,7 @@
 #include "training_forward.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <optional>
 #include <span>
@@ -554,7 +555,8 @@ std::vector<double> parameter_gradient_with_predictions_impl(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
     const BatchCotangentFunction& cotangents,
-    std::optional<Detail::BatchAffinePath> path, std::size_t panel_rows) {
+    std::optional<Detail::BatchAffinePath> path, std::size_t panel_rows,
+    Detail::TrainingPhaseTimings* phase_timings = nullptr) {
     if (path && *path != Detail::BatchAffinePath::Direct &&
                 *path != Detail::BatchAffinePath::PackedPair)
         throw std::invalid_argument("Unknown batch affine path");
@@ -562,6 +564,8 @@ std::vector<double> parameter_gradient_with_predictions_impl(
         throw std::invalid_argument("Zero batch affine panel width");
     if (inputs.empty())
         throw std::invalid_argument("Cannot mean-reduce an empty neural batch");
+    using Clock = std::chrono::steady_clock;
+    const auto forward_started = phase_timings ? Clock::now() : Clock::time_point{};
     for (const auto& input: inputs)
         validate_input(snapshot.network(), input);
     ForwardTraceBatch traces(snapshot.network(), inputs.size());
@@ -581,9 +585,25 @@ std::vector<double> parameter_gradient_with_predictions_impl(
             predictions.emplace_back(output.begin(), output.end());
         }
     }
+    if (phase_timings)
+        phase_timings->traced_forward_packing_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - forward_started).count());
+
+    const auto loss_started = phase_timings ? Clock::now() : Clock::time_point{};
     const auto output_cotangents = cotangents(predictions);
+    if (phase_timings)
+        phase_timings->loss_cotangent_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - loss_started).count());
+
+    const auto reverse_started = phase_timings ? Clock::now() : Clock::time_point{};
     auto result = differentiate_batch_impl<false>(
         snapshot, inputs, output_cotangents, NeuralGradientReduction::Mean, &traces);
+    if (phase_timings)
+        phase_timings->reverse_sweep_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - reverse_started).count());
     return std::move(result.parameter_gradient);
 }
 
@@ -604,6 +624,19 @@ std::vector<double> Detail::parameter_gradient_with_predictions_with_path(
     BatchAffinePath path, std::size_t panel_rows) {
     return parameter_gradient_with_predictions_impl(snapshot, inputs, cotangents,
                                                      path, panel_rows);
+}
+
+std::vector<double> Detail::parameter_gradient_with_predictions_diagnostic(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents,
+    const BatchTrainingPath* path,
+    TrainingPhaseTimings& timings) {
+    if (path)
+        return parameter_gradient_with_predictions_impl(
+            snapshot, inputs, cotangents, path->affine, path->panel_rows, &timings);
+    return parameter_gradient_with_predictions_impl(
+        snapshot, inputs, cotangents, std::nullopt, 0u, &timings);
 }
 
 } // namespace Ariadne::NeuralCpu
