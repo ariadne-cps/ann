@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7a/b forward and reverse dispatch implemented and E7b CI green; E7c1 activation-aware compact traces implemented, CI and matched local qualification pending |
+| E7 | Operator fusion and activation optimization | E7a/b dispatch, E7c1 compact traces and E7c2 local affine/activation epilogues implemented; E7d matched local qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5503,3 +5503,50 @@ PackedPair panels), retaining E6 ordered checked arithmetic and
 no speculative numerical approximation. Qualify E7c1 and measure
 E7 against the source-pinned E6 baseline on current ARM64/x86-64.
 Keep E8-E12 and FP32-before-Metal gates, no performance execution in CI.
+
+### E7c2 row/panel-local activation epilogues (2026-12-31)
+
+Parent `8ef1d68215d64935547817a241636e9b6c22302a`: 18/18 CI checks successful at
+preparation; no reported failure. Complete the bounded fusion candidate
+at the producer level. The Direct producer now applies the homogeneous
+activation immediately after each checked affine row. PackedPair applies
+the same activation-row function to each completed panel of the pair,
+including the odd sample and short last panel, instead of revisiting all
+sample rows after the whole layer. The epilogue consumes the finite
+affine values produced by the existing kernels and writes either in
+place or to the distinct Softplus activation slice. This is locality
+fusion, not a fused register-level or floating-point instruction.
+No changes to the packed/Direct arithmetic kernels, packing reuse,
+ordered intermediate FMA checks, precision, dispatch envelope or
+reverse order. Prior partial results on failure remain operation-local
+and are discarded; earlier evaluation of an elementwise activation
+cannot suppress a later affine overflow.
+
+For Identity, when the affine destination is the output destination,
+omit the callback entirely, including the sample-major layer and
+both shared batch producers. The private batch producer checks the
+alias requirement before writing any row. Explicit callers that retain
+separate affine storage still use the ordinary epilogue, including
+an identity copy. No public API change, new persistent state,
+or per-architecture duplicate implementation.
+
+Add an independent focused regression for per-row/per-panel callback
+counts and sizes, separate retained affine storage, odd sample and
+short panel tails, bitwise ReLU values, signed zeros, identity
+omission and rejection of disjoint identity destinations.
+Check that a negative affine overflow in the final sample/panel
+still throws even though ReLU could otherwise mask it. Existing
+scalar formula, mixed trace and training rollback tests remain
+applicable.
+
+Earlier activation improves temporal locality in principle but can
+increase the number of row-function calls for wide packed layers.
+This tradeoff is not presumed beneficial. E7d must compare the
+cumulative E7 candidate with E6 (`d1efd040864f9e58244a7da7ee3555ff975cd117`)
+and isolate E7c2 against E7c1 if the panel epilogue shows a regression;
+revert or refine it on measured evidence rather than weakening the
+contract. No performance execution in CI. Next increment prepares
+a source-pinned matched Release qualification campaign on the current
+ARM64 and x86-64 hosts, including activation-sensitive and original
+workloads, with raw samples, numerical oracles and memory evidence.
+E8-E12 and FP32-before-Metal remain unchanged.

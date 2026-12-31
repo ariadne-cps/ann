@@ -66,6 +66,10 @@ class ForwardPanelScratch {
  *  Unlike general GEMM, each output uses ordered checked FMA starting
  *  from its bias. The existing engine supplies one activation-row
  *  callable, selected once for the layer, rather than a scalar callback.
+ *  Activation is elementwise and accepts a contiguous subrow. Apply it
+ *  immediately after the checked affine row or pair of panels, while
+ *  those values are still local. For an identity epilogue the caller may
+ *  request omission, but only when affine and output alias for every row.
  *
  *  InputAt, AffineAt and OutputAt return spans for a given sample.
  *  AffineAt may designate the same row as OutputAt (untraced or
@@ -83,7 +87,8 @@ void forward_batch_layer(std::span<const double> weights,
                          InputAt input_at, AffineAt affine_at,
                          OutputAt output_at, Activate activate,
                          BatchAffinePath path, std::size_t panel_rows,
-                         ForwardPanelScratch& scratch) {
+                         ForwardPanelScratch& scratch,
+                         bool omit_identity_epilogue = false) {
     const auto rows = biases.size();
     if (weights.size() != DenseKernel::packed_affine_elements(width, rows))
         throw std::invalid_argument("Invalid batch affine weights");
@@ -92,17 +97,24 @@ void forward_batch_layer(std::span<const double> weights,
     if (path == BatchAffinePath::PackedPair && panel_rows == 0u)
         throw std::invalid_argument("Zero batch affine panel width");
     for (std::size_t n = 0; n < samples; ++n) {
-        if (input_at(n).size() != width || affine_at(n).size() != rows ||
-            output_at(n).size() != rows)
+        const auto affine = affine_at(n);
+        const auto output = output_at(n);
+        if (input_at(n).size() != width || affine.size() != rows || output.size() != rows)
             throw std::invalid_argument("Invalid batch affine row dimensions");
+        if (omit_identity_epilogue && affine.data() != output.data())
+            throw std::invalid_argument("Identity epilogue omission requires aliased rows");
     }
     if (samples == 0u || rows == 0u)
         return;
 
     switch (path) {
         case BatchAffinePath::Direct:
-            for (std::size_t n = 0; n < samples; ++n)
-                DenseKernel::affine_rows_native(weights, input_at(n), biases, affine_at(n));
+            for (std::size_t n = 0; n < samples; ++n) {
+                const auto affine = affine_at(n);
+                DenseKernel::affine_rows_native(weights, input_at(n), biases, affine);
+                if (!omit_identity_epilogue)
+                    activate(std::span<const double>(affine), output_at(n));
+            }
             break;
         case BatchAffinePath::PackedPair: {
             const auto panel = std::min(panel_rows, rows);
@@ -113,24 +125,29 @@ void forward_batch_layer(std::span<const double> weights,
                 DenseKernel::pack_affine_panel(weights, width, rows, first, count, packed);
                 const auto panel_biases = biases.subspan(first, count);
                 std::size_t n = 0u;
-                for (; samples - n >= 2u; n += 2u)
+                for (; samples - n >= 2u; n += 2u) {
+                    const auto a0 = affine_at(n).subspan(first, count);
+                    const auto a1 = affine_at(n + 1u).subspan(first, count);
                     DenseKernel::affine_panel_packed_pair(packed, input_at(n), input_at(n + 1u),
-                        panel_biases, affine_at(n).subspan(first, count),
-                        affine_at(n + 1u).subspan(first, count));
-                for (; n < samples; ++n)
+                        panel_biases, a0, a1);
+                    if (!omit_identity_epilogue) {
+                        activate(std::span<const double>(a0), output_at(n).subspan(first, count));
+                        activate(std::span<const double>(a1), output_at(n + 1u).subspan(first, count));
+                    }
+                }
+                for (; n < samples; ++n) {
+                    const auto affine = affine_at(n).subspan(first, count);
                     DenseKernel::affine_panel_packed_candidate(packed, input_at(n),
-                        panel_biases, affine_at(n).subspan(first, count));
+                        panel_biases, affine);
+                    if (!omit_identity_epilogue)
+                        activate(std::span<const double>(affine), output_at(n).subspan(first, count));
+                }
                 first += count;
             }
             break;
         }
         default:
             throw std::invalid_argument("Unknown batch affine path");
-    }
-    for (std::size_t n = 0; n < samples; ++n) {
-        const auto affine = affine_at(n);
-        auto output = output_at(n);
-        activate(std::span<const double>(affine), output);
     }
 }
 

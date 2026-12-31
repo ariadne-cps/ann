@@ -927,6 +927,74 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
 
 
 
+
+    void test_batch_activation_epilogue() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        using Rows = std::vector<std::vector<double>>;
+        // Nonuniform final panel and odd sample tail. Identity omission
+        // is valid only for aliased destinations; the callback must not run.
+        const std::vector<double> weights{1.0, -1.0, 2.0, -2.0, 0.0};
+        const std::vector<double> biases{0.0, -0.0, 1.0, -1.0, -0.0};
+        const Rows inputs{{-1.0}, {0.0}, {2.0}};
+        const auto x = [&](std::size_t n) { return std::span<const double>(inputs[n]); };
+        Batch::ForwardPanelScratch scratch;
+        for (auto path: {Batch::BatchAffinePath::Direct, Batch::BatchAffinePath::PackedPair}) {
+            Rows values(inputs.size(), std::vector<double>(biases.size()));
+            Rows pre(inputs.size(), std::vector<double>(biases.size()));
+            const auto y = [&](std::size_t n) { return std::span<double>(values[n]); };
+            const auto a = [&](std::size_t n) { return std::span<double>(pre[n]); };
+            std::size_t calls = 0u;
+            const auto relu = [&](std::span<const double> affine, std::span<double> out) {
+                ++calls;
+                ARIADNE_TESTING_EXPECT_EQUAL(affine.size(), out.size());
+                ARIADNE_TESTING_PROVE(affine.size() <=
+                    (path == Batch::BatchAffinePath::PackedPair ? 2u : biases.size()));
+                for (std::size_t j = 0; j < affine.size(); ++j)
+                    out[j] = affine[j] > 0.0 ? affine[j] : 0.0;
+            };
+            Batch::forward_batch_layer(weights, biases, 1u, inputs.size(),
+                x, a, y, relu, path, 2u, scratch);
+            ARIADNE_TESTING_EXPECT_EQUAL(calls,
+                inputs.size() * (path == Batch::BatchAffinePath::PackedPair ? 3u : 1u));
+            for (std::size_t n = 0; n < inputs.size(); ++n) {
+                for (std::size_t j = 0; j < biases.size(); ++j) {
+                    const double affine = std::fma(weights[j], inputs[n][0], biases[j]);
+                    const double expected = affine > 0.0 ? affine : 0.0;
+                    ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(pre[n][j]),
+                        std::bit_cast<std::uint64_t>(affine));
+                    ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(values[n][j]),
+                        std::bit_cast<std::uint64_t>(expected));
+                }
+            }
+            calls = 0u;
+            Batch::forward_batch_layer(weights, biases, 1u, inputs.size(),
+                x, y, y, relu, path, 2u, scratch, true);
+            ARIADNE_TESTING_EXPECT_EQUAL(calls, std::size_t{0});
+            for (std::size_t n = 0; n < inputs.size(); ++n)
+                for (std::size_t j = 0; j < biases.size(); ++j)
+                    ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(values[n][j]),
+                        std::bit_cast<std::uint64_t>(std::fma(weights[j], inputs[n][0], biases[j])));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::forward_batch_layer(weights, biases, 1u, inputs.size(),
+                    x, a, y, relu, path, 2u, scratch, true));
+        }
+        // Saturating activation cannot hide a late nonfinite affine FMA.
+        const std::vector<double> large_weights{0.0, 0.0, 1e308};
+        const std::vector<double> zero_biases(3u, 0.0);
+        const Rows late_inputs{{0.0}, {0.0}, {-2.0}};
+        Rows values(3u, std::vector<double>(3u));
+        const auto late_x = [&](std::size_t n) { return std::span<const double>(late_inputs[n]); };
+        const auto y = [&](std::size_t n) { return std::span<double>(values[n]); };
+        const auto relu = [](std::span<const double> affine, std::span<double> out) {
+            for (std::size_t j = 0; j < affine.size(); ++j)
+                out[j] = affine[j] > 0.0 ? affine[j] : 0.0;
+        };
+        for (auto path: {Batch::BatchAffinePath::Direct, Batch::BatchAffinePath::PackedPair})
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                Batch::forward_batch_layer(large_weights, zero_biases, 1u, late_inputs.size(),
+                    late_x, y, y, relu, path, 2u, scratch));
+    }
+
     void test_activation_aware_trace_layout() {
         namespace Detail = Ariadne::NeuralCpu::Detail;
         const NeuralNetwork network(3u, {{5u, NeuralActivation::Tanh},
@@ -1168,6 +1236,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_activation_epilogue);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_activation_aware_trace_layout);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_activation_row_scalar_contract);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);

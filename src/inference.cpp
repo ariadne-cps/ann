@@ -162,7 +162,8 @@ void forward_layer(const std::vector<double>& parameters,
     // original affine values. Only then keep a distinct trace slice.
     const auto affine_output = preactivation.empty() ? next : preactivation;
     DenseKernel::affine_rows_native(layer_weights, current, layer_biases, affine_output);
-    select_activation_row(layer.activation)(affine_output, next);
+    if (layer.activation != NeuralActivation::Identity || affine_output.data() != next.data())
+        select_activation_row(layer.activation)(affine_output, next);
 }
 
 /** @brief Two disjoint, operation-local buffers for hidden-layer values.
@@ -418,7 +419,7 @@ std::vector<std::vector<double>> Detail::infer_batch_with_path(
             parameters.subspan(layer.biases_offset, layer.outputs),
             layer.inputs, samples, input_at, output_at, output_at,
             select_activation_row(layer.activation),
-            path, panel_rows, scratch);
+            path, panel_rows, scratch, layer.activation == NeuralActivation::Identity);
     }
     return result;
 }
@@ -563,7 +564,7 @@ void forward_traced_batch(const NeuralParameterSnapshot& snapshot,
             parameters.subspan(layer.biases_offset, layer.outputs),
             layer.inputs, inputs.size(), input_at, affine_at, output_at,
             select_activation_row(layer.activation),
-            path, panel_rows, scratch);
+            path, panel_rows, scratch, layer.activation == NeuralActivation::Identity);
     }
 }
 
