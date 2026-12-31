@@ -4970,3 +4970,46 @@ This commit adds only private timing primitives and their functional
 test. The maintainer benchmark CLI, raw per-sample records and
 Xeon-focused collector follow in the next increment. No performance
 claim or production policy change is made. E6d remains open.
+
+
+### E6d4b per-trial phase diagnostics and Xeon collector (2026-12-31)
+
+Parent `809e0a65f91e9944411183b2a0b5fbe1370b84fb`: 18/18 CI checks successful at
+preparation; no reported failure. Complete the private E6d4a timing
+infrastructure with the benchmark-only flag `--phase-diagnostics`
+for explicit E5/candidate train_step and train_epochs. Preserve
+Runner timing boundaries and record per-trial phase counters outside
+the timed region. The measured samples, excluding warmups, are
+emitted individually in stderr as phase_sample rows: operation,
+zero-based index, total wall ns, traced forward/packing ns, loss/
+cotangent ns, reverse sweep ns, optimizer update/commit ns, final
+held-out validation ns and training call count. No separate timing
+of packing within forward is claimed. Residual time includes
+unmeasured work, destruction, validation before phase entry and
+measurement overhead. The ordinary production path does not read
+diagnostic clocks.
+
+The dedicated run_engine_phase_diagnostics.py collector reuses
+existing Release/build, path, RSS and workload verification. On
+Linux x86-64 Xeon W-2155 it runs multidimensional B64 train_step and
+cartpole B64 five epochs (1024 training samples), E5 and candidate
+from a single executable, six balanced rounds, seven measured
+samples and two warmups. No historical E3 arm is needed to localize
+the incremental dispatch variation. Preserve 24 process records,
+12 paired blocks, 168 individual timed trials, all CSV/stderr,
+hardware/energy metadata, build and collector identities. Validate
+sample ordinal/count, training calls (1 or 80), finite totals,
+nonnegative phase values, phase sum versus elapsed time, and
+reconstruct min/max/median/MAD/nearest-rank p95 from the raw trials.
+Check exact equality of reported validation records between epoch
+arms. The one-step benchmark retains its bitwise E5 checkpoint
+oracle; epoch records alone do not prove cross-process bitwise
+equality of every parameter or optimizer moment.
+
+E6d4 remains a diagnostic campaign, not final performance evidence.
+No kernel or dispatch envelope changes and no performance jobs in
+CI. The next step is to qualify the new benchmark build, collect
+the Xeon phase archive locally and examine phase and residual
+variation without discarding adverse trials. If phase evidence
+cannot discriminate external scheduling/frequency effects, a
+separate focused system-level diagnostic may be necessary.

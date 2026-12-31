@@ -641,3 +641,33 @@ absolute times with M3. If multidimensional B64 training regresses
 again, profile forward-trace production, reverse sweep and optimizer
 update separately before changing dispatch. The existing policy
 remains unchanged pending this evidence.
+
+
+### E6d4 Xeon training phase diagnostics
+
+The optional instrumented benchmark records each measured Runner
+trial, separating traced forward/packing, loss/cotangents, reverse
+sweep, optimizer update/commit and timed held-out validation.
+Phase totals for fixed epochs sum all training calls in the trial;
+the residual includes uninstrumented work and timer overhead.
+Preparation and verification remain outside timing. No timing
+calls are enabled in ordinary training.
+
+From the current ANN repository root on Xeon W-2155, after pulling
+main, configure and rebuild the current Release executable:
+
+    cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --build build-release --parallel --target benchmark_engine
+    python3 benchmarks/run_engine_phase_diagnostics.py --build-dir build-release --output ../ann-e6d-xeon-phases
+    tar -czf ../ann-e6d-xeon-phases.tar.gz -C .. ann-e6d-xeon-phases
+
+No E3 build is needed for this diagnostic. Use a new output directory
+if a prior run was interrupted. The collector executes 24 processes
+(two cases, two modes, six balanced rounds), seven measured trials
+and two warmups each, and validates all 168 raw trial rows against
+the original CSV statistics. Both modes use the same executable.
+The one-step oracle compares loss, parameters and optimizer moments
+bitwise; the epoch campaign compares reported validation records
+across modes. Phase timing can perturb the workload: use these data
+to localize variations, not as final uninstrumented speedup claims.
+No diagnostic performance execution in CI.

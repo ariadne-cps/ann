@@ -27,6 +27,7 @@
  */
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstddef>
@@ -91,6 +92,14 @@ struct Options {
     std::string operation;
     std::string forward_path;
     unsigned panel_rows = 16u;
+    bool phase_diagnostics = false;
+};
+
+// One record per complete benchmark trial, not one record per batch.
+struct PhaseSample {
+    Batch::TrainingPhaseTimings training{};
+    std::uint64_t validation_ns = 0u;
+    std::size_t training_calls = 0u;
 };
 
 void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
@@ -121,16 +130,43 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
     NeuralOptimizerOptions options;
     options.kind = NeuralOptimizerKind::AdamW;
     NeuralTrainingSession trainer(initial, options);
+    PhaseSample phase{};
     const auto report = [&](const char* operation, auto work, auto prepare, auto verify) {
         if (!selection.operation.empty() && selection.operation != operation)
             return;
-        const auto times = runner.run(operation, selection.samples, prepare, work, verify);
+        std::vector<PhaseSample> phase_samples;
+        if (selection.phase_diagnostics)
+            phase_samples.reserve(static_cast<std::size_t>(runner.warmups()) + selection.samples);
+        const auto times = runner.run(operation, selection.samples, [&] {
+            if (selection.phase_diagnostics)
+                phase = {};
+            prepare();
+        }, work, [&] {
+            verify();
+            if (selection.phase_diagnostics)
+                phase_samples.push_back(phase);
+        });
         const auto statistics = Bench::summarize(times);
         std::cout << shape.name << ',' << initial.network().parameter_count()
                   << ',' << batch << ',' << selection.seed << ',' << operation << ','
                   << statistics.median << ',' << statistics.minimum << ','
                   << statistics.maximum << ',' << statistics.mad << ',' << statistics.p95
                   << ',' << statistics.count << ',' << runner.warmups() << ",1\n";
+        if (selection.phase_diagnostics) {
+            if (phase_samples.size() != static_cast<std::size_t>(runner.warmups()) + selection.samples ||
+                times.size() != selection.samples)
+                throw std::runtime_error("incomplete per-trial phase diagnostics");
+            const auto offset = phase_samples.size() - selection.samples;
+            for (std::size_t i = 0; i < times.size(); ++i) {
+                const auto& sample = phase_samples[offset + i];
+                const auto& t = sample.training;
+                std::cerr << "phase_sample," << operation << ',' << i << ','
+                          << times.values()[i] << ',' << t.traced_forward_packing_ns << ','
+                          << t.loss_cotangent_ns << ',' << t.reverse_sweep_ns << ','
+                          << t.optimizer_update_commit_ns << ',' << sample.validation_ns
+                          << ',' << sample.training_calls << '\n';
+            }
+        }
     };
     const bool experimental = selection.forward_path == "direct" ||
                               selection.forward_path == "packed-pair";
@@ -220,7 +256,11 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         reference_second = checkpoint.second_moment;
     }
     report("train_step", [&] {
-               if (selection.forward_path == "candidate")
+               if (selection.phase_diagnostics) {
+                   loss = Batch::TrainingAccess::train_batch_diagnostic(
+                       trainer, inputs, targets, selection.forward_path == "candidate", phase.training);
+                   ++phase.training_calls;
+               } else if (selection.forward_path == "candidate")
                    loss = Batch::TrainingAccess::train_batch_candidate(trainer, inputs, targets);
                else if (experimental)
                    loss = Batch::TrainingAccess::train_batch(trainer, inputs, targets, path, selection.panel_rows);
@@ -291,7 +331,11 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                     const auto last = static_cast<Difference>(end);
                     const std::vector<std::vector<double>> x(training.first.begin() + first, training.first.begin() + last);
                     const std::vector<std::vector<double>> y(training.second.begin() + first, training.second.begin() + last);
-                    if (selection.forward_path == "e5")
+                    if (selection.phase_diagnostics) {
+                        (void)Batch::TrainingAccess::train_batch_diagnostic(
+                            trainer, x, y, selection.forward_path == "candidate", phase.training);
+                        ++phase.training_calls;
+                    } else if (selection.forward_path == "e5")
                         (void)Batch::TrainingAccess::train_batch_sample_major(trainer, x, y);
                     else
                         (void)trainer.train_batch(x, y);
@@ -300,8 +344,17 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                 if (selection.target_loss > 0.0)
                     final_loss = validation_loss();
             }
-            if (selection.target_loss == 0.0)
-                final_loss = validation_loss();
+            if (selection.target_loss == 0.0) {
+                if (selection.phase_diagnostics) {
+                    const auto started = std::chrono::steady_clock::now();
+                    final_loss = validation_loss();
+                    phase.validation_ns = static_cast<std::uint64_t>(
+                        std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now() - started).count());
+                } else {
+                    final_loss = validation_loss();
+                }
+            }
             Bench::keep_alive(final_loss);
         }, [&] {
             trainer = NeuralTrainingSession(initial, options);
@@ -386,6 +439,9 @@ int main(int argc, const char* argv[]) {
                     throw std::invalid_argument("unknown forward path");
                 return [&selection, name] { selection.forward_path = name; };
             }));
+        parsers.append(make_unvalued_argument_parser(
+            "", "phase-diagnostics", "Record individual training phase timings",
+            [&selection] { selection.phase_diagnostics = true; }));
         parsers.append(make_valued_argument_parser(
             "", "panel-rows", "Experimental packed panel row limit (1..4096)",
             [&selection](const String& value) -> VoidFunction {
@@ -443,6 +499,11 @@ int main(int argc, const char* argv[]) {
         }
         if (selection.target_loss > 0.0 && selection.epochs == 0u)
             throw std::invalid_argument("target loss requires an epoch budget");
+        if (selection.phase_diagnostics &&
+            ((selection.operation != "train_step" && selection.operation != "train_epochs") ||
+             (selection.forward_path != "e5" && selection.forward_path != "candidate")))
+            throw std::invalid_argument(
+                "phase diagnostics requires train_step/train_epochs and --forward-path e5|candidate");
         if (!selection.operation.empty()) {
             if (selection.shape.empty() || selection.batch == 0u)
                 throw std::invalid_argument("operation selection requires shape and batch size");
