@@ -704,10 +704,13 @@ class TestTraining : public Testing::ContextFixture {
         for (unsigned epoch = 0; epoch < 5u; ++epoch) {
             for (std::size_t begin = 0; begin < inputs.size(); begin += 8u) {
                 const auto end = std::min(begin + 8u, inputs.size());
+                using Difference = std::vector<std::vector<double>>::difference_type;
+                const auto first = static_cast<Difference>(begin);
+                const auto last = static_cast<Difference>(end);
                 const std::vector<std::vector<double>> batch_inputs(
-                    inputs.begin() + begin, inputs.begin() + end);
+                    inputs.begin() + first, inputs.begin() + last);
                 const std::vector<std::vector<double>> batch_targets(
-                    targets.begin() + begin, targets.begin() + end);
+                    targets.begin() + first, targets.begin() + last);
                 const auto expected_loss = Batch::TrainingAccess::train_batch_sample_major(
                     baseline, batch_inputs, batch_targets);
                 const auto actual_loss = candidate.train_batch(batch_inputs, batch_targets);
