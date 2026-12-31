@@ -36,6 +36,11 @@
 #include "packed_affine.hpp"
 #include "ann/network.hpp"
 
+namespace Ariadne {
+class ThreadPool;
+class ConcurrencyBudget;
+}
+
 namespace Ariadne::NeuralCpu::Detail {
 
 enum class BatchAffinePath { Direct, PackedPair };
@@ -195,6 +200,20 @@ inline std::size_t candidate_packed_panel_rows(const NeuralNetwork& network,
 std::vector<std::vector<double>> infer_batch_sample_major(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs);
+
+/** @brief Experimental independent-row parallel sample-major producer (E8a).
+ *
+ *  The caller owns the scheduler and optional shared spawn budget. Both
+ *  outlive this synchronous call. The lane limit includes the caller and
+ *  must be positive, as must the minimum number of rows per block.
+ *  No scheduler is created or resized here. This is not the production
+ *  dispatch: the qualified E6/E7 automatic path remains unchanged.
+ */
+std::vector<std::vector<double>> infer_batch_parallel_sample_major(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    ThreadPool& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
+    ConcurrencyBudget* spawn_budget = nullptr);
 
 /** @brief Shared automatic path used by public native CPU batch inference.
  *  The sample-major function remains the fixed E5 control.

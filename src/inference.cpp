@@ -31,8 +31,10 @@
 #include "batch_forward.hpp"
 #include "training_forward.hpp"
 #include "forward_trace.hpp"
+#include "threading/parallel.hpp"
 
 #include <algorithm>
+#include <cfenv>
 #include <chrono>
 #include <cmath>
 #include <optional>
@@ -349,6 +351,44 @@ std::vector<std::vector<double>> Detail::infer_batch_sample_major(
     LayerScratch scratch(snapshot.network());
     for (const auto& input: inputs)
         result.push_back(forward(snapshot, input, scratch));
+    return result;
+}
+
+std::vector<std::vector<double>> Detail::infer_batch_parallel_sample_major(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    ThreadPool& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
+    ConcurrencyBudget* spawn_budget) {
+    if (minimum_block_rows == 0u || lane_limit == 0u)
+        throw std::invalid_argument("Neural parallel block and lane limits must be positive");
+    if (inputs.empty())
+        return {};
+
+    // Use bounded contiguous blocks. Each owns one reusable parity scratch
+    // and writes only its preassigned rows. No parameter or row reduction.
+    // Avoid overflow in ceil division and when including the caller.
+    const std::size_t available_lanes =
+        1u + std::min(lane_limit - 1u, scheduler.num_threads());
+    const std::size_t blocks =
+        std::min(available_lanes, 1u + (inputs.size() - 1u) / minimum_block_rows);
+    const int caller_rounding = std::fegetround();
+    if (blocks == 1u || caller_rounding == -1)
+        return infer_batch_sample_major(snapshot, inputs);
+
+    for (const auto& input: inputs)
+        validate_input(snapshot.network(), input);
+    std::vector<std::vector<double>> result(inputs.size());
+    const auto base_rows = inputs.size() / blocks;
+    const auto extra_rows = inputs.size() % blocks;
+    // Ariadne Threading owns scheduling, exception propagation, rounding
+    // scope and join. A failed operation never returns partial rows.
+    parallel_for(scheduler, 0u, blocks, [&](std::size_t block_index) {
+        const auto first_row = block_index * base_rows + std::min(block_index, extra_rows);
+        const auto last_row = first_row + base_rows + (block_index < extra_rows ? 1u : 0u);
+        LayerScratch scratch(snapshot.network());
+        for (std::size_t row_index = first_row; row_index < last_row; ++row_index)
+            result[row_index] = forward(snapshot, inputs[row_index], scratch);
+    }, ParallelOptions{1u, blocks, caller_rounding, spawn_budget});
     return result;
 }
 

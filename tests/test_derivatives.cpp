@@ -42,6 +42,8 @@
 #include "../src/packed_affine.hpp"
 #include "../src/batch_forward.hpp"
 #include "../src/forward_trace.hpp"
+#include "threading/concurrency_budget.hpp"
+#include "threading/thread_pool.hpp"
 
 using namespace Ariadne;
 
@@ -776,6 +778,78 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                 identity, Batch::BatchAffinePath::PackedPair, 1u, scratch));
     }
 
+
+    void test_parallel_sample_major_inference() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        const NeuralNetwork network(3u, {{5u, NeuralActivation::Tanh},
+                                         {7u, NeuralActivation::Softplus},
+                                         {4u, NeuralActivation::Relu},
+                                         {3u, NeuralActivation::Sigmoid},
+                                         {2u, NeuralActivation::Identity}});
+        const auto model = neural_initialize_parameters(network, 123u);
+        std::vector<std::vector<double>> inputs;
+        for (std::size_t row_index = 0u; row_index < 17u; ++row_index)
+            inputs.push_back({static_cast<double>(row_index) / 8.0 - 1.0,
+                              -0.0, 0.125 * static_cast<double>(row_index % 5u)});
+        const auto expected = Batch::infer_batch_sample_major(model, inputs);
+        const auto compare = [&](const std::vector<std::vector<double>>& actual) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+            for (std::size_t row_index = 0u; row_index < expected.size(); ++row_index) {
+                ARIADNE_TESTING_EXPECT_EQUAL(actual.at(row_index).size(), expected[row_index].size());
+                for (std::size_t col_index = 0u; col_index < expected[row_index].size(); ++col_index)
+                    ARIADNE_TESTING_EXPECT_EQUAL(
+                        std::bit_cast<std::uint64_t>(actual.at(row_index).at(col_index)),
+                        std::bit_cast<std::uint64_t>(expected[row_index][col_index]));
+            }
+        };
+        for (std::size_t worker_count: {0u, 1u, 3u}) {
+            ThreadPool scheduler(worker_count);
+            for (std::size_t block_rows: {1u, 4u, 32u}) {
+                for (std::size_t lane_limit: {1u, 2u, 4u})
+                    compare(Batch::infer_batch_parallel_sample_major(
+                        model, inputs, scheduler, block_rows, lane_limit));
+            }
+            ConcurrencyBudget spawn_budget(1u);
+            {
+                auto held_permit = spawn_budget.try_acquire();
+                ARIADNE_TESTING_PROVE(held_permit.has_value());
+                compare(Batch::infer_batch_parallel_sample_major(
+                    model, inputs, scheduler, 1u, 4u, &spawn_budget));
+                ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{0});
+            }
+            compare(Batch::infer_batch_parallel_sample_major(
+                model, inputs, scheduler, 1u, 4u, &spawn_budget));
+            ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+            ARIADNE_TESTING_PROVE(Batch::infer_batch_parallel_sample_major(
+                model, {}, scheduler, 4u, 4u).empty());
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_parallel_sample_major(model, inputs, scheduler, 0u, 4u));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_parallel_sample_major(model, inputs, scheduler, 4u, 0u));
+            auto invalid_inputs = inputs;
+            invalid_inputs.back().pop_back();
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_parallel_sample_major(model, invalid_inputs, scheduler, 1u, 4u));
+            invalid_inputs = inputs;
+            invalid_inputs.back()[0] = std::numeric_limits<double>::infinity();
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_parallel_sample_major(model, invalid_inputs, scheduler, 1u, 4u));
+
+            const NeuralParameterSnapshot large(
+                NeuralNetwork(1u, {{1u, NeuralActivation::Identity}}), {1e308, 0.0});
+            std::vector<std::vector<double>> overflow_inputs(17u, {0.0});
+            overflow_inputs.back()[0] = 2.0;
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                Batch::infer_batch_parallel_sample_major(
+                    large, overflow_inputs, scheduler, 1u, 4u, &spawn_budget));
+            ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+            ARIADNE_TESTING_EXPECT_EQUAL(scheduler.queue_size(), std::size_t{0});
+            // Failure must not poison scheduler or independent results.
+            compare(Batch::infer_batch_parallel_sample_major(
+                model, inputs, scheduler, 1u, 4u, &spawn_budget));
+        }
+    }
+
     void test_batch_candidate_policy() {
         namespace Batch = Ariadne::NeuralCpu::Detail;
         const auto network = [](std::size_t inputs, std::size_t w0,
@@ -1272,6 +1346,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_packed_affine_pair);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_forward_layer);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_layer_batch_inference);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_parallel_sample_major_inference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_candidate_policy);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);

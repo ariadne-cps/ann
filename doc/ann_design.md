@@ -1241,8 +1241,8 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d7c reusable-trace evidence complete on both hosts: Xeon allocation costs reduced, but multidimensional production epochs still regress; focused residual phase isolation and qualification pending |
-| E8 | Threading and bounded deterministic reductions | Planned |
+| E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
+| E8 | Threading and bounded deterministic reductions | E8a explicit independent-row parallel candidate implemented; functional qualification and managed production scheduling pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -6817,3 +6817,115 @@ No blanket reversion, host-specific allocator/dispatch policy,
 CI timing, external CPU backend or premature E8. E7b/c2
 residual costs remain open. No runtime change in this evidence
 update.
+
+### E7 closure with performance reservations; E8 opening (2026-12-31)
+
+Following the maintainer's decision to continue the roadmap rather
+than pursue small residual regressions, supersede the further E7
+diagnostic gate proposed at the end of E7d7c. The parent
+`e4d8ed2fcaddc5b5fab2820f35914837a0034f07` has 18/18 successful CI checks. Retain all E7
+runtime changes, including bounded reusable trace values. E7 is
+closed for development with performance reservations, not a claim
+of monotonic speedup or a resolved allocation discontinuity.
+
+Preserve the measured evidence in E7d2 through E7d7. In particular
+the final sequential reuse candidate loses all six Xeon
+Multidimensional production epoch rounds against E6 (+2.41%
+median time), and five of six M3 rounds (+0.69%). M3 sample-major
+epochs are +0.39%; Xeon Quadrotor sample-major cold step is +0.83%.
+The Xeon Quadrotor cold-step fault excess remains, and M3
+multidimensional RSS remains above E6 despite the reuse improvement
+against c2. These are known residuals, not dismissed as noise.
+The comparisons had exact final verified trial fingerprints and
+the aggregate training results favor E7 over E6 on both hosts.
+Do not require every individual benchmark to improve at every
+increment, and do not invent a universal acceptable regression
+percentage. No further standalone E7 profiling run is required
+now. Revisit multi-epoch handling in E10 and the residuals,
+memory accounting and full matched qualification in E12; retain
+the prior sequential artifacts and workload controls. Reopen
+earlier only on evidence of a material structural or numerical
+problem. No external CPU engine, allocator-specific production
+policy, CI timing or weakened arithmetic checks.
+
+### E8a bounded independent-row parallel inference candidate
+
+First introduce a private explicit parallel sample-major producer,
+using the existing pinned Threading
+`dbaf62b1956de605433bc392017bdf6a73942c65` rather than std::async,
+new native threads or a second persistent scheduler. Its
+`parallel_for` accepts a caller-owned ThreadPool, per-call lane
+limit and optional shared ConcurrencyBudget. The existing managed
+ThreadManager owns a private pool and offers tracked tickets and
+TaskGroup support, but this pin does not expose a parallel_for
+overload for the manager. Do not construct a fresh pool inside
+ANN operations or change the shared dependency to work around
+that gap. E8a is an explicitly controlled private experiment;
+public inference, training and the historical E5 control remain
+unchanged.
+
+Partition independent input rows into at most the specified
+lane limit (including the caller), available pool lanes and
+ceil(samples/minimum_block_rows) balanced contiguous blocks.
+The minimum block size is a scheduling-granularity hint rather
+than a dispatch threshold or hard minimum on each balanced
+partition. Allocate one parity LayerScratch per executing block
+and use the existing checked forward for every row, writing
+into distinct elements of a pre-sized outer result vector.
+Validate input rows before launching. Zero worker/single block
+cases reuse the original serial producer. Use the existing
+Threading scoped rounding-mode mechanism with the caller's
+reported rounding mode; no new guarantee of nondefault rounding
+or full floating-point-environment equivalence is made. Join
+every task before returning or propagating failure; partial
+results cannot escape. Optional shared nonblocking permits
+constrain extra submitted lanes; they do not reserve physical
+cores or constrain unrelated clients. No numerical reduction,
+new arithmetic, change of snapshot ownership, or data shared
+between independent operations. Scratch cost is proportional
+to the bounded number of executing blocks and the model's
+two parity widths, not the batch size times the widths; returned
+output rows are not scratch. No tuned grain, performance claim
+or new public concurrency setting yet.
+
+Add focused C++ tests on 0/1/3 worker pools for bitwise row
+equivalence to the serial sample-major producer with mixed
+activations and 17 rows, uneven partition tails, one/multiple
+lanes, small/large grain, exhausted and available shared permits,
+empty batch, invalid limits, malformed/nonfinite input, overflow
+in the last row, permit restoration and successful reuse after
+failure. Test and cross-platform qualification pending.
+
+Subsequent E8 steps:
+- E8b: agree managed scheduling/admission contract on the existing
+  Threading interface, including nested work and concurrency-zero
+  serial path. Extend the independent-work producer to packed
+  forward and training trace production without multiplying
+  full-batch trace allocations or discarding packing reuse.
+- E8c: design bounded parallel reverse and gradient reduction.
+  First preserve the existing increasing sample accumulation and
+  checked intermediate arithmetic; arbitrary block reduction
+  can change rounding and which intermediate overflows are
+  detected. Any alternative grouping requires an explicit,
+  separately qualified numerical/failure contract, not just
+  repeatability with a fixed worker count. Bound active partial
+  gradient storage by parameter count and admitted lanes; avoid
+  unbounded per-sample full gradients.
+- E8d: integrate transactional training and independent inference,
+  shared worker budgets, failure joining and serial fallback;
+  qualify deterministic results, frozen layers, overflow,
+  rollback, concurrency/nesting and sanitizers. Enable automatic
+  dispatch only after local evidence identifies useful shapes and
+  work sizes. Prefer a single shared scheduling abstraction and
+  no per-session pool or nested oversubscription.
+- E8e: maintainer-local Release worker/batch/shape scalability
+  and memory/latency campaign versus the qualified E7 sequential
+  baseline, including effective 1/2/4/8/16 and available maximum
+  worker budgets where supported. Separate measured speedups
+  from correctness and allocation evidence; preserve the
+  sequential path for small work and reference comparisons.
+
+This is an initial implementation, not parallel training or
+production multithreaded dispatch. E9-E12 and the approved
+native CPU FP32-before-Metal roadmap remain in force. No
+performance execution in CI.
