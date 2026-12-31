@@ -1240,7 +1240,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E3 | Selective backpropagation and direct gradient accumulation | E3a/b CI green; E3c initial local gate complete under strict arithmetic contract; residual controls and full qualification in E12 |
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
-| E6 | Cache blocking, packing and shape dispatch | E6c3a functional CI 17/18 successful, one pending at follow-up; E6c3b focused local campaign implemented; E6c3c production activation and E6d qualification pending |
+| E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Planned |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
@@ -5259,3 +5259,118 @@ Analyze both strata separately, keep all adverse observations,
 and decide whether the evidence is sufficient to close E6d or
 whether a specific unresolved regression warrants investigation.
 Do not claim universal speedup or a proven OS/hardware root cause.
+
+### E6d5b final Xeon evidence and E6 FP64 gate closure (2026-12-31)
+
+Measured checkout `3c3ae3e2fc00c4da2a54b7eca63ac7051052fbd9`: all 18 CI checks successful.
+Archive ann-e6d-xeon-final.tar.gz SHA-256:
+`6610d0560728114cebe39162d89968467635db22b38cbf50386fbc5fd4bb89ea`.
+Manifest-reported executable SHA-256:
+`14a0862035539684c053c98fb94fd92c44e34e659d3d2df996dbaf8e7a4e404e`;
+collector SHA-256:
+`73c6f8cc6e38c419571c89b68d1194835ffb080818d7dc374e29c8aaf0b3411f`.
+All five dependency pins match the measured checkout. Release
+-O3 -DNDEBUG, GCC 13.3, CMake 3.28.3; one worker, Xeon W-2155.
+The archive contains manifest, 48 process CSVs and 48 stderr logs,
+not the executable. Hashes of the build artifacts are manifest
+reported.
+
+Independently checked 48/48 successful processes, 24 matched
+blocks, all 336 raw trials and reconstructed each min/max/median/
+MAD/nearest-rank p95. Checked case identities, seed, batch,
+parameter counts, sample/warmup counts, E5/candidate modes, candidate
+P16 and SIMD markers, RSS, effective affinity and migration
+markers at both endpoints, and each balanced mode/case/stratum
+launch position. No phase instrumentation records, failed or
+excluded trial. All 12 fixed-epoch pairs report exactly equal
+validation losses (0.3067464204012324 initially and
+0.00084024041489846771 finally), five epochs and 80 updates.
+The single-step runs passed the implemented bitwise E5 loss,
+parameters and optimizer moment oracle. The epoch validation
+records do not independently certify cross-mode bitwise equality
+of every checkpoint field.
+
+Paired E5/candidate process-median ratios (six rounds per cell):
+
+| Stratum | Workload | Median | Range | Wins |
+|---|---|---:|---|---:|
+| Unpinned | Multidimensional B64 step | 1.10762x | 1.07117..1.43301 | 6/6 |
+| Unpinned | Cartpole B64 five epochs | 1.10310x | 1.09353..1.12110 | 6/6 |
+| Pinned | Multidimensional B64 step | 1.11135x | 1.09961..1.12472 | 6/6 |
+| Pinned | Cartpole B64 five epochs | 1.10444x | 1.09431..1.11806 | 6/6 |
+
+Pooled individual-trial medians in ms (42 observations per cell;
+not used to calculate the paired ratios above):
+
+| Stratum | Multi E5 | Multi candidate | Cartpole E5 | Cartpole candidate |
+|---|---:|---:|---:|---:|
+| Unpinned | 12.584424 | 11.3228995 | 39.559500 | 35.9722335 |
+| Pinned | 12.511712 | 11.3149465 | 39.6386575 | 36.026445 |
+
+All 24 matched process medians favor candidate; in 23 of those
+blocks every candidate timed trial is faster than every E5 timed
+trial. The exception is unpinned multidimensional round 5: E5
+11.834862..12.814361 ms, candidate 10.748360..14.011594 ms.
+Retain that adverse individual observation. Unpinned multi
+rounds 1/2 also show unusually slow E5 process medians
+16.368683/approximately 14.8021 ms versus candidate approximately
+11.4226/11.2241 ms. The more stable pinned comparison is consistent
+with roughly 1.11x incremental step speedup and avoids interpreting
+the 1.43x round as a representative kernel gain.
+
+The unpinned stratum inherited CPUs 0..19; pinned used logical
+CPU 0, SMT sibling CPU 10, without exclusive sibling/core
+reservation. Main-thread migration delta was zero in every
+process in both strata over the reported benchmark interval.
+Thus this campaign does not support a migration-based explanation
+of prior variability. Whole-child involuntary context switches
+total 37 unpinned and 121 pinned, voluntary 120 and 73,
+respectively; no major page faults. These include startup,
+warmups, verification and teardown and are not trial-level
+measurements. Governor schedutil at both endpoints. Available
+scaling_cur_freq endpoints range approximately 1.20..4.50 GHz
+in each stratum, not evidence of actual trial frequency or
+frequency stability. No per-trial frequency/temperature trace or
+causal mechanism is established. Pinning is an experimental
+control, not a production requirement.
+
+Candidate-minus-E5 process RSS ranges -160..+168 KiB overall;
+median differences by the four table rows are -22,+32,-6,0 KiB.
+Logical workspace review of the measured source: inference uses
+B*(H0+H1) hidden doubles plus a retained packed panel of at most
+max_l(inputs_l*min(16,outputs_l)) doubles. The current policy caps
+these logical quantities at 1 MiB and 64 KiB, respectively, versus
+E5 single-row hidden workspace. For multidimensional B64 and
+cartpole B64 this is 256+32 KiB and 64+8 KiB, respectively.
+Training uses the existing common sample-major preactivation/
+activation trace storage in both paths; the E6 producer fills it
+layer by layer without a separate hidden-batch activation copy.
+Its additional logical packing buffer is 32 KiB and 8 KiB for
+these shapes, respectively, released before reverse computation.
+These are logical buffer-size bounds, not allocator capacity,
+transient reallocation peaks, allocation counts or RSS guarantees.
+No direct allocator accounting was performed; retain that
+limitation and revisit in E12 alongside diagnostic cleanup and
+the broader end-to-end qualification.
+
+Decision: close E6d and qualify E6 for the current conservative
+FP64 CPU dispatch on the tested ARM64 M3 and x86-64 Xeon hosts.
+The previous E6d2 M3 epoch and target gains, the Xeon positive
+aggregate results, E6d4 phase evidence of a faster forward with
+essentially unchanged reverse/optimizer medians, and the final
+uninstrumented 24/24 median wins under both affinity strata
+jointly support this decision. Preserve all earlier losing
+rounds and the final adverse trial; no universal speedup, causal
+explanation, allocator-level qualification, or arbitrary new
+dispatch envelope is claimed. No per-host policy or forced CPU
+affinity in production. Keep E5 fallback and current shared
+policy unchanged. Further blanket retests are not required for
+this gate; specific new evidence can reopen a regression.
+
+Proceed to the next existing CPU milestone E7 (operator fusion
+and activation optimization), preserving strict FP64 arithmetic
+and numerical contracts, attribution and local benchmark gates.
+Preserve the approved FP32-before-Metal roadmap, runtime-optional
+accelerator package acceptance and E7-E12 obligations. This
+increment updates the design and status only; no numerical code
+change and no performance runs in CI.
