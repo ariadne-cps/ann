@@ -4737,3 +4737,100 @@ process high-water mark, not isolated scratch/allocation accounting.
 The next gate is to run and analyze the campaign on the M3 and Xeon,
 retain every adverse observation, then decide whether E6d qualifies
 the production dispatch or requires further work.
+
+
+### E6d2 matched engine evidence: M3 and Xeon (2026-12-31)
+
+The E6d1 collector completed on both maintainer hosts: 19 cases,
+three modes and three rounds, 171 successful processes and 57
+matched E3/E5/candidate blocks per host. Independently inspected every
+CSV and stderr file against the manifest, case/seed/batch identity,
+mode and candidate panel markers. No missing or failed process,
+case mismatch or path/panel mismatch was found. All 15 epoch/target
+blocks per host have exact E5/candidate equality for completed
+epochs, optimizer steps, initial/final validation-loss strings and
+target status. All three target rounds on each host reached the
+0.001 held-out loss target in three epochs (48 updates).
+
+Archives and provenance:
+- M3 MacBook Air Mac15,13, Apple M3, 4P+4E, 24 GB, Metal 4,
+  macOS 27.2.1, Apple clang 21, CMake 4.4.2, AC power, battery
+  100%, Low Power Mode off; no reported thermal/performance warning.
+  Archive SHA-256:
+  `8936b70332f2e769a607c097e3bbaf240b9564a939dfbf81b9c2eed87c2ee8d7`.
+- Xeon W-2155, 10 cores / 20 logical CPUs, AVX2/FMA, Quadro P1000
+  present but not used, Ubuntu 24.04, GCC 13.3, CMake 3.28.3,
+  schedutil governor. Archive SHA-256:
+  `e5ef870af76a1c6e637035636f1a0ceaa4738789fe868b02c80ecb4aa8c6f564`.
+- Both use E3 `54140748c435c0c85250be990f59247a9e08d11d` and
+  E5/candidate `7ce44c2d06c7ea4d544ca9cb3d46d514c8e89a13`.
+  E5 and candidate executable hashes match within each host.
+  Collector SHA-256:
+  `54d4431f4d38bc2f9f0e72b4f2ecd746689a1aea131cbdde2bb26397972bc1d9`.
+  M3 and Xeon results are not compared by absolute time.
+
+Paired E5/candidate ratios are medians of the per-process median
+measurements; >1 favors the automatic candidate:
+
+| Host | Workload | Median E5/candidate | Wins |
+|---|---|---:|---:|
+| M3 | Fixed batch inference | 1.7317x | 19/21 |
+| M3 | One-step training | 1.2307x | 20/21 |
+| M3 | Fixed-work combined | 1.2406x | 39/42 |
+| M3 | Five-epoch training | 1.2391x | 12/12 |
+| M3 | Time-to-target | 1.1421x | 3/3 |
+| Xeon | Fixed batch inference | 1.2379x | 18/21 |
+| Xeon | One-step training | 1.1026x | 16/21 |
+| Xeon | Fixed-work combined | 1.1116x | 34/42 |
+| Xeon | Five-epoch training | 1.1122x | 11/12 |
+| Xeon | Time-to-target | 1.0461x | 3/3 |
+
+E3/E5 fixed-work median ratios are 2.1576x (M3) and 3.6041x
+(Xeon), with 42/42 wins on each host. Five-epoch medians are
+1.9555x and 3.7727x respectively; time-to-target medians are
+1.6358x and 2.5782x. These compare the historical E3 reference
+with E5, not the incremental E6 dispatch.
+
+M3 evidence is consistently favorable: every epoch and target
+comparison wins, and the weakest fixed-work observations are the
+small/fallback batches near parity. The Xeon result is positive in
+aggregate, but has material adverse observations that must not be
+hidden by aggregation. In particular multidimensional B64 one-step
+training has E5/candidate ratios 1.1313, 0.9519 and 0.8697 across
+the three rounds (median 0.9519); the third candidate process has
+a broad timing distribution (10.93--13.98 ms) against E5
+11.38--12.20 ms. Pendulum B7 fallback is near parity/slightly
+negative, and cartpole B64 epochs has one 0.9254 round followed
+by two wins. The Xeon fixed-work result is therefore not a clean
+universal win, even though its multi-epoch and target workloads
+favor E6 in aggregate.
+
+Process peak RSS candidate-minus-E5 median is +32 KiB combined
+fixed-work on M3 and 0 KiB on Xeon; epoch medians are +90 KiB
+and 0 KiB respectively. Observed ranges are materially wider
+(M3 epochs -1.42 to +4.24 MiB; Xeon epochs -40 KiB to 0).
+These are separate-process process high-water marks, not direct
+scratch/allocation measurements; do not infer zero allocation
+overhead from a zero median.
+
+Decision: E6d demonstrates meaningful end-to-end gains on M3 and
+positive but less uniform gains on Xeon. Do not yet close E6d or
+claim a host-independent performance qualification. Keep the
+current conservative dispatch enabled while running a focused
+six-round Xeon retest of multidimensional B64 train_step and
+cartpole B64 train_epochs, with all three modes and balanced
+orders, retaining raw per-process distributions. If the Xeon
+multidimensional regression recurs, diagnose the training path
+and its workspace/cache effects before considering any policy
+change; do not narrow the shared policy based on one noisy round.
+The current collector's full campaign is complete; this focused
+follow-up needs an explicitly scoped collector mode or a documented
+manual invocation and equivalent identity/manifest checks.
+
+The E6d1 commit initially exposed a Clang/AppleClang
+-Wsign-conversion error in the new multi-epoch test's iterator
+arithmetic. Fix commit `3c630f40e546ba2fbd150fffdff6073094374cd4`
+converts the size_t offsets explicitly to vector::difference_type.
+That corrective commit is intentionally not a design-journal entry.
+At the time this evidence entry was prepared, its 18 CI checks were
+still running; qualification is pending their completion.
