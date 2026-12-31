@@ -573,7 +573,8 @@ std::vector<double> parameter_gradient_with_predictions_impl(
     const std::vector<std::vector<double>>& inputs,
     const BatchCotangentFunction& cotangents,
     std::optional<Detail::BatchAffinePath> path, std::size_t panel_rows,
-    Detail::TrainingPhaseTimings* phase_timings = nullptr) {
+    Detail::TrainingPhaseTimings* phase_timings = nullptr,
+    std::vector<double>* trace_storage = nullptr) {
     if (path && *path != Detail::BatchAffinePath::Direct &&
                 *path != Detail::BatchAffinePath::PackedPair)
         throw std::invalid_argument("Unknown batch affine path");
@@ -585,7 +586,7 @@ std::vector<double> parameter_gradient_with_predictions_impl(
     const auto forward_started = phase_timings ? Clock::now() : Clock::time_point{};
     for (const auto& input: inputs)
         validate_input(snapshot.network(), input);
-    ForwardTraceBatch traces(snapshot.network(), inputs.size());
+    ForwardTraceBatch traces(snapshot.network(), inputs.size(), trace_storage);
     std::vector<std::vector<double>> predictions;
     predictions.reserve(inputs.size());
     if (path) {
@@ -654,6 +655,21 @@ std::vector<double> Detail::parameter_gradient_with_predictions_diagnostic(
             snapshot, inputs, cotangents, path->affine, path->panel_rows, &timings);
     return parameter_gradient_with_predictions_impl(
         snapshot, inputs, cotangents, std::nullopt, 0u, &timings);
+}
+
+std::vector<double> Detail::parameter_gradient_with_reusable_trace(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents,
+    const BatchTrainingPath* path,
+    TrainingPhaseTimings* timings,
+    std::vector<double>& trace_storage) {
+    if (path)
+        return parameter_gradient_with_predictions_impl(
+            snapshot, inputs, cotangents, path->affine, path->panel_rows,
+            timings, &trace_storage);
+    return parameter_gradient_with_predictions_impl(
+        snapshot, inputs, cotangents, std::nullopt, 0u, timings, &trace_storage);
 }
 
 } // namespace Ariadne::NeuralCpu

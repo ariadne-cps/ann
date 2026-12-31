@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d6b controlled glibc intervention reverses compact-trace regression and fault discontinuity; portable scratch/lifetime refinement and uninstrumented qualification pending |
+| E7 | Operator fusion and activation optimization | E7d6b allocator sensitivity demonstrated; E7d7a bounded session-owned trace reuse implemented; functional and default-allocator performance qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -6543,3 +6543,66 @@ from uninstrumented performance gate. Earlier reverse and c2
 epilogue costs remain open; no blanket reversion, E8 advancement,
 external CPU backend, or CI timing. This increment records
 evidence and next design gate only, no runtime changes.
+
+### E7d7a bounded reusable training trace values (2026-12-31)
+
+Parent `dbc52367648c89cb72e6c1b55e1a4283a4cdbb46`: 18/18
+CI checks successful at preparation. Begin the portable lifetime
+refinement with the dominant identified trace allocation, not an
+optimizer rewrite or a platform-dependent allocator policy.
+NeuralTrainingSession owns one private reusable vector of binary64
+trace values. The shared compact ForwardTraceBatch borrows this
+storage exclusively during a training operation; all active affine
+and activation slots are written before reverse or prediction reads
+them. The two traversal paths and diagnostic/ordinary entry points
+share the same implementation. Keep the existing compact layout
+and Softplus preactivation exception, checked affine arithmetic,
+loss and reverse operations, optimizer code, checkpoint values
+and update/rollback order. Standalone VJP and inference keep their
+operation-local storage; const loss_batch does not touch the cache.
+
+Retain at most 1 MiB of vector element capacity per training
+session (131072 binary64 values). This initial engineering bound
+covers the compact B64 trace sizes in the affected cases and
+limits idle retention; it is separate from the E6 dispatch policy.
+Do not grow geometrically past the cap; if even a fresh vector
+has excess capacity, use it operation-locally. Oversized valid
+operations use local storage and release the old cache. Smaller
+requests reuse adequate capacity; all active slots are overwritten,
+so previous or partially failed forward values cannot enter a
+successful result. Offset metadata and other temporary buffers
+remain operation-local. No global, thread-local or shared cache.
+The cap concerns retained trace-vector element capacity only,
+not allocator overhead, temporary growth peaks or total session
+memory. One session remains sequential for mutation; independent
+sessions and existing const operations do not share scratch.
+
+The scratch cache is not checkpoint state. Fresh construction,
+checkpoint restore and session copies start cold; move transfers
+the vector and reset by assignment from a fresh session clears it.
+The private object layout changes (rebuild C++/Python consumers);
+public method signatures and checkpoint representation do not.
+No attempt to reuse snapshot, parameter-gradient, prediction,
+optimizer or moment buffers yet. In particular the trace buffer
+now survives through optimizer update instead of being freed
+before it; the allocator-history effect must be measured even
+for cold single-step operations. Repeated same-session updates
+reuse the allocation, but a benchmark that reconstructs a session
+in each preparation does not measure that amortization.
+
+Add direct tests for aliasing, smaller/re-expanded batches, retained
+capacity and oversized fallback; training tests compare warm
+and fresh-checkpoint sessions bitwise (loss, parameters, both
+moments and step count), mixed Softplus/ReLU trace paths, changed
+batch size, post-forward loss failure, recovery, copy, move,
+reset and const loss behavior. Existing checked overflow and
+frozen-layer tests remain applicable. No numerical code change
+in the optimizer. No speedup or peak RSS improvement claimed
+from the storage change alone. Next qualify CI and prepare
+focused default-allocator comparisons with cold steps and
+repeated same-session work, including E6/current E7 controls,
+both hosts and phase evidence where useful. Further workspace
+reuse should be driven by those results, not introduced in a
+single broad refactoring. E7 performance gate stays open;
+earlier reverse and c2 epilogue issues remain separate. No
+CI performance execution or E8 advancement.

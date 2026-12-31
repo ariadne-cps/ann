@@ -32,6 +32,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "logging/test_runner.hpp"
@@ -669,6 +670,90 @@ class TestTraining : public Testing::ContextFixture {
         }
     }
 
+
+    void test_reusable_training_trace_lifetime() {
+        namespace Detail = Ariadne::NeuralCpu::Detail;
+        const NeuralNetwork network(2u, {{33u, NeuralActivation::Softplus},
+                                         {35u, NeuralActivation::Relu},
+                                         {1u, NeuralActivation::Identity}});
+        const auto initial = neural_initialize_parameters(network, 123u);
+        NeuralOptimizerOptions options;
+        options.kind = NeuralOptimizerKind::AdamW;
+        NeuralTrainingSession warm(initial, options);
+        const auto compare_bits = [this](const std::vector<double>& a,
+                                         const std::vector<double>& b) {
+            ARIADNE_TESTING_EXPECT_EQUAL(a.size(), b.size());
+            for (std::size_t i = 0; i < a.size(); ++i)
+                ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(a.at(i)),
+                                             std::bit_cast<std::uint64_t>(b.at(i)));
+        };
+        const auto compare_state = [&](const NeuralTrainingCheckpoint& a,
+                                       const NeuralTrainingCheckpoint& b) {
+            ARIADNE_TESTING_EXPECT_EQUAL(a.steps, b.steps);
+            compare_bits(a.snapshot.values(), b.snapshot.values());
+            compare_bits(a.first_moment, b.first_moment);
+            compare_bits(a.second_moment, b.second_moment);
+        };
+        const auto run = [&](std::size_t count, bool candidate, double value) {
+            const std::vector<std::vector<double>> inputs(count, {value, -value});
+            const std::vector<std::vector<double>> targets(count, {0.5});
+            NeuralTrainingSession cold(warm.export_checkpoint());
+            ARIADNE_TESTING_EXPECT_EQUAL(Detail::TrainingAccess::retained_trace_capacity(cold),
+                                         std::size_t{0});
+            const auto update = [&](NeuralTrainingSession& session) {
+                return candidate ? session.train_batch(inputs, targets)
+                    : Detail::TrainingAccess::train_batch_sample_major(session, inputs, targets);
+            };
+            const auto a = update(warm);
+            const auto b = update(cold);
+            ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(a),
+                                         std::bit_cast<std::uint64_t>(b));
+            compare_state(warm.export_checkpoint(), cold.export_checkpoint());
+        };
+        run(16u, true, 0.25);
+        const auto capacity = Detail::TrainingAccess::retained_trace_capacity(warm);
+        const auto* address = Detail::TrainingAccess::retained_trace_address(warm);
+        ARIADNE_TESTING_PROVE(capacity >= 16u * (2u * 33u + 35u + 1u));
+        run(5u, false, -0.5);
+        run(16u, true, 0.75);
+        ARIADNE_TESTING_EXPECT_EQUAL(Detail::TrainingAccess::retained_trace_capacity(warm), capacity);
+        ARIADNE_TESTING_PROVE(Detail::TrainingAccess::retained_trace_address(warm) == address);
+
+        const auto before = warm.export_checkpoint();
+        // Finite labels with an overflowing squared loss: failure after
+        // trace production, followed by a fresh successful overwrite.
+        const std::vector<std::vector<double>> inputs(16u, {0.25, -0.25});
+        const std::vector<std::vector<double>> targets(16u, {1e308});
+        ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error, warm.train_batch(inputs, targets));
+        compare_state(before, warm.export_checkpoint());
+        run(16u, false, -0.25);
+        ARIADNE_TESTING_PROVE(Detail::TrainingAccess::retained_trace_address(warm) == address);
+
+        NeuralTrainingSession copied(warm);
+        ARIADNE_TESTING_EXPECT_EQUAL(Detail::TrainingAccess::retained_trace_capacity(copied),
+                                     std::size_t{0});
+        compare_state(copied.export_checkpoint(), warm.export_checkpoint());
+        (void)copied.train_batch(inputs, std::vector<std::vector<double>>(16u, {0.5}));
+        ARIADNE_TESTING_PROVE(Detail::TrainingAccess::retained_trace_address(copied) != address);
+        copied = warm;
+        ARIADNE_TESTING_EXPECT_EQUAL(Detail::TrainingAccess::retained_trace_capacity(copied),
+                                     std::size_t{0});
+        compare_state(copied.export_checkpoint(), warm.export_checkpoint());
+
+        NeuralTrainingSession moved(std::move(warm));
+        ARIADNE_TESTING_PROVE(Detail::TrainingAccess::retained_trace_address(moved) == address);
+        compare_state(moved.export_checkpoint(), copied.export_checkpoint());
+        warm = std::move(moved);
+        ARIADNE_TESTING_PROVE(Detail::TrainingAccess::retained_trace_address(warm) == address);
+        compare_state(warm.export_checkpoint(), copied.export_checkpoint());
+        (void)warm.loss_batch(inputs, std::vector<std::vector<double>>(16u, {0.5}));
+        ARIADNE_TESTING_PROVE(Detail::TrainingAccess::retained_trace_address(warm) == address);
+        warm = NeuralTrainingSession(initial, options);
+        ARIADNE_TESTING_EXPECT_EQUAL(Detail::TrainingAccess::retained_trace_capacity(warm),
+                                     std::size_t{0});
+        ARIADNE_TESTING_EXPECT_EQUAL(warm.steps(), std::size_t{0});
+    }
+
     void test_multi_epoch_candidate_training() {
         namespace Batch = Ariadne::NeuralCpu::Detail;
         const NeuralNetwork network(7u, {{33u, NeuralActivation::Tanh},
@@ -876,6 +961,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_reuses_forward_semantics);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_layer_batch_training);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_production_training_dispatch);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_reusable_training_trace_lifetime);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_multi_epoch_candidate_training);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_phase_diagnostics);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_batch_reduction_failure_is_atomic);

@@ -91,7 +91,9 @@ struct NeuralTrainingCheckpoint {
  *  for finiteness. Freezing a layer suppresses updates, not these
  *  arithmetic checks. Input adjoints are not returned by training.
  *  If validation or arithmetic fails, parameters, moments and step
- *  count remain unchanged.
+ *  count remain unchanged. Non-observable working storage may change
+ *  even when a step fails. A session is not safe for concurrent mutation;
+ *  const operations do not use or modify the training trace cache.
  *
  *  BinaryCrossEntropyWithLogits requires a final Identity activation.
  *  Labels for this loss must be finite within [0,1].
@@ -143,6 +145,20 @@ class NeuralTrainingSession {
                             const NeuralCpu::Detail::BatchTrainingPath* path,
                             NeuralCpu::Detail::TrainingPhaseTimings* phase_timings = nullptr);
 
+    // Cache is not checkpoint state. Copying a session copies only its
+    // computational state; moving may transfer the bounded cache.
+    struct TraceStorage {
+        std::vector<double> values;
+        TraceStorage() = default;
+        TraceStorage(const TraceStorage&) noexcept : values{} {}
+        TraceStorage& operator=(const TraceStorage&) noexcept {
+            std::vector<double>().swap(values);
+            return *this;
+        }
+        TraceStorage(TraceStorage&&) noexcept = default;
+        TraceStorage& operator=(TraceStorage&&) noexcept = default;
+    };
+
     NeuralParameterSnapshot snapshot_;
     NeuralOptimizerOptions options_;
     NeuralLossKind loss_;
@@ -151,6 +167,7 @@ class NeuralTrainingSession {
     std::vector<double> first_moment_;
     std::vector<double> second_moment_;
     std::size_t steps_ = 0;
+    TraceStorage trace_storage_;
 };
 
 /** @brief Generate reproducible Xavier-uniform finite weights and zero biases.

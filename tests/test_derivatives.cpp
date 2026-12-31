@@ -995,6 +995,46 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                     late_x, y, y, relu, path, 2u, scratch));
     }
 
+
+    void test_bounded_reusable_trace_storage() {
+        namespace Detail = Ariadne::NeuralCpu::Detail;
+        const NeuralNetwork network(1u, {{1u, NeuralActivation::Identity}});
+        std::vector<double> storage;
+        {
+            Detail::ForwardTraceBatch first(network, 8u, &storage);
+            ARIADNE_TESTING_PROVE(first.sample(0).data() == storage.data());
+            for (std::size_t n = 0; n < 8u; ++n)
+                first.sample(n)[0] = static_cast<double>(n + 1u);
+        }
+        const auto* address = storage.data();
+        const auto capacity = storage.capacity();
+        {
+            Detail::ForwardTraceBatch smaller(network, 3u, &storage);
+            ARIADNE_TESTING_PROVE(smaller.sample(0).data() == address);
+            ARIADNE_TESTING_EXPECT_EQUAL(storage.capacity(), capacity);
+            ARIADNE_TESTING_EXPECT_EQUAL(storage.size(), std::size_t{3});
+            // Reuse is not a promise of zeroed old values.
+            ARIADNE_TESTING_EXPECT_EQUAL(smaller.sample(2)[0], 3.0);
+        }
+        {
+            Detail::ForwardTraceBatch same_capacity(network, 8u, &storage);
+            ARIADNE_TESTING_PROVE(same_capacity.sample(0).data() == address);
+        }
+        {
+            Detail::ForwardTraceBatch oversized(
+                network, Detail::ForwardTraceBatch::retained_value_limit + 1u, &storage);
+            ARIADNE_TESTING_EXPECT_EQUAL(storage.capacity(), std::size_t{0});
+            oversized.sample(Detail::ForwardTraceBatch::retained_value_limit)[0] = 4.0;
+            ARIADNE_TESTING_EXPECT_EQUAL(
+                oversized.sample(Detail::ForwardTraceBatch::retained_value_limit)[0], 4.0);
+        }
+        {
+            Detail::ForwardTraceBatch again(network, 2u, &storage);
+            ARIADNE_TESTING_PROVE(again.sample(0).data() == storage.data());
+            ARIADNE_TESTING_PROVE(storage.capacity() <= Detail::ForwardTraceBatch::retained_value_limit);
+        }
+    }
+
     void test_activation_aware_trace_layout() {
         namespace Detail = Ariadne::NeuralCpu::Detail;
         const NeuralNetwork network(3u, {{5u, NeuralActivation::Tanh},
@@ -1237,6 +1277,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_activation_epilogue);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_bounded_reusable_trace_storage);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_activation_aware_trace_layout);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_activation_row_scalar_contract);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);

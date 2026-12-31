@@ -50,11 +50,19 @@ namespace Ariadne::NeuralCpu::Detail {
  *  Affine production writes directly into the activation row unless
  *  a distinct preactivation is required. The activation is then
  *  applied in place. All samples have the same compact layout.
- *  Views borrow storage for the lifetime of the operation.
+ *  Views borrow storage for the lifetime of the operation. Training
+ *  can supply exclusive reusable storage; every active affine/activation
+ *  slot is overwritten before being read. Standalone operations own
+ *  their storage. No view or primal value escapes into checkpoint state.
  */
 class ForwardTraceBatch {
   public:
-    ForwardTraceBatch(const NeuralNetwork& network, std::size_t samples) {
+    // Bound the retained double-buffer capacity, not the size of a
+    // valid operation. Oversized operations still use local storage.
+    static constexpr std::size_t retained_value_limit = (1024u * 1024u) / sizeof(double);
+
+    ForwardTraceBatch(const NeuralNetwork& network, std::size_t samples,
+                      std::vector<double>* retained = nullptr) {
         const auto limit = values_.max_size();
         offsets_.reserve(network.layers().size());
         for (const auto& layer: network.layers()) {
@@ -69,15 +77,38 @@ class ForwardTraceBatch {
         // A validated network has at least one layer with positive width.
         if (samples > limit / stride_)
             throw std::length_error("Neural forward trace batch size overflow");
-        values_.resize(samples * stride_);
+        const std::size_t count = samples * stride_;
+        if (retained && count <= retained_value_limit) {
+            if (retained->capacity() < count || retained->capacity() > retained_value_limit) {
+                // Do not let geometric vector growth exceed the cache cap.
+                std::vector<double> replacement(count);
+                if (replacement.capacity() > retained_value_limit) {
+                    // The standard permits excess capacity even at construction.
+                    // Keep that allocation operation-local in this case.
+                    values_.swap(replacement);
+                    std::vector<double>().swap(*retained);
+                    return;
+                }
+                retained->swap(replacement);
+            }
+            retained->resize(count);
+            retained_ = retained;
+        } else {
+            if (retained)
+                std::vector<double>().swap(*retained);
+            values_.resize(count);
+        }
     }
 
+    ForwardTraceBatch(const ForwardTraceBatch&) = delete;
+    ForwardTraceBatch& operator=(const ForwardTraceBatch&) = delete;
+
     std::span<double> sample(std::size_t n) {
-        return std::span<double>(values_).subspan(n * stride_, stride_);
+        return std::span<double>(storage()).subspan(n * stride_, stride_);
     }
 
     std::span<const double> sample(std::size_t n) const {
-        return std::span<const double>(values_).subspan(n * stride_, stride_);
+        return std::span<const double>(storage()).subspan(n * stride_, stride_);
     }
 
     template<class T>
@@ -108,9 +139,17 @@ class ForwardTraceBatch {
         std::size_t affine;
     };
 
+    std::vector<double>& storage() noexcept {
+        return retained_ ? *retained_ : values_;
+    }
+    const std::vector<double>& storage() const noexcept {
+        return retained_ ? *retained_ : values_;
+    }
+
     std::vector<LayerOffsets> offsets_;
     std::size_t stride_ = 0u;
     std::vector<double> values_;
+    std::vector<double>* retained_ = nullptr;
 };
 
 } // namespace Ariadne::NeuralCpu::Detail

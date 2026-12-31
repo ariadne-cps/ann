@@ -325,14 +325,8 @@ double NeuralTrainingSession::train_batch_impl(
         mean_loss = evaluated.mean_loss;
         return std::move(evaluated.output_cotangents);
     };
-    auto parameter_gradient = phase_timings
-        ? NeuralCpu::Detail::parameter_gradient_with_predictions_diagnostic(
-              execution.snapshot(), inputs, cotangents, path, *phase_timings)
-        : path
-            ? NeuralCpu::Detail::parameter_gradient_with_predictions_with_path(
-                  execution.snapshot(), inputs, cotangents, path->affine, path->panel_rows)
-            : NeuralCpu::parameter_gradient_with_predictions(
-                  execution.snapshot(), inputs, cotangents);
+    auto parameter_gradient = NeuralCpu::Detail::parameter_gradient_with_reusable_trace(
+        execution.snapshot(), inputs, cotangents, path, phase_timings, trace_storage_.values);
     using Clock = std::chrono::steady_clock;
     const auto optimizer_started = phase_timings ? Clock::now() : Clock::time_point{};
     auto updated = snapshot_.export_values();

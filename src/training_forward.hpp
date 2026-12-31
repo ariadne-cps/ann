@@ -93,8 +93,27 @@ std::vector<double> parameter_gradient_with_predictions_diagnostic(
     const BatchTrainingPath* path,
     TrainingPhaseTimings& timings);
 
+/** @brief Training-only entry point with exclusive session-owned trace storage.
+ *  The storage is scratch, not a result or checkpoint; all active slots
+ *  are overwritten before use. The common implementation handles both
+ *  traversal paths and optional phase timing.
+ */
+std::vector<double> parameter_gradient_with_reusable_trace(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents,
+    const BatchTrainingPath* path,
+    TrainingPhaseTimings* timings,
+    std::vector<double>& trace_storage);
+
 /** @brief Private test/benchmark access; not installed as a public selector. */
 struct TrainingAccess {
+    static std::size_t retained_trace_capacity(const NeuralTrainingSession& session) noexcept {
+        return session.trace_storage_.values.capacity();
+    }
+    static const double* retained_trace_address(const NeuralTrainingSession& session) noexcept {
+        return session.trace_storage_.values.data();
+    }
     static double train_batch_sample_major(NeuralTrainingSession& session,
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets);
