@@ -162,9 +162,9 @@ def verify(csv_path, stderr_path, case, mode, samples, warmups):
             or not 0 < low <= median <= high or not low <= p95 <= high):
         raise RuntimeError(f"Invalid timing distribution: {csv_path}")
     lines = stderr_path.read_text(errors="replace").splitlines()
-    if mode == "e3":
+    if mode in ("e3", None):
         if any(line.startswith(("forward_path,", "panel_rows,")) for line in lines):
-            raise RuntimeError(f"E3 unexpectedly reports an E6 path: {stderr_path}")
+            raise RuntimeError(f"Unexpected explicit forward path: {stderr_path}")
     else:
         for key, value in (("forward_path", mode), ("panel_rows", "16")):
             if [line.split(",", 1)[1] for line in lines

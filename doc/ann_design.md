@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7a/b and E7c1/c2 implemented, E7c2 CI green; E7d1a common activation-sensitive harness and cross-build result fingerprints implemented; collector and local qualification pending |
+| E7 | Operator fusion and activation optimization | E7a/b and E7c1/c2 implemented, E7c2 CI green; E7d1a/b common harness and paired collector implemented; local build and qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5591,3 +5591,45 @@ commands, preserving raw timing samples, numerical digests, RSS,
 host/GPU/energy metadata and balanced order. This increment is
 benchmark infrastructure only, not a runtime optimization or
 performance result; no benchmark execution in CI.
+
+### E7d1b matched E6/E7 local qualification collector (2026-12-31)
+
+Parent `1ebe714e03baea3d0f411a1acb599f5c1b986519`: 18/18 CI checks successful at
+preparation; no reported failure. Complete the local comparison
+infrastructure with run_engine_e7.py. Pin the historical E6 checkout
+to d1efd040864f9e58244a7da7ee3555ff975cd117 and require the current
+runtime src/include/ss/CMakeLists trees to match E7c2
+268a79da37e1b4a8f55961b03e0ba511098ebc8c. Both Release builds
+use the same current harness and CMake hook, separate worktrees
+and build directories, matched dependency pins, compiler/version,
+CMake configuration and normalized compile commands. Check each
+engine source path and the actual loaded ANN shared library with
+separate loader probes before and after timing; retain library and
+executable hashes, raw loader output and build metadata. The
+probes are not part of the performance campaign. No loader or
+profiling overrides. The collector checks source/build identity
+again at the end; it is not a hermetic build attestation.
+
+47 cases: all five hidden activations on narrow single inference,
+Pendulum B16 inference/VJP/training and Cartpole B64 inference/
+training; original Tanh fallback and wider packed controls;
+two input Jacobian cases; two fixed epoch cases and one
+time-to-target; two forced sample-major ReLU controls. Four
+rounds, balanced E6/E7 launch order and forward/reverse case
+traversal; seven measured trials and two warmups per process.
+376 measured processes, 188 paired blocks and 2632 raw trials
+per host. Preserve all observations, raw CSV/stderr, reconstructed
+timing summaries, workload/result/dataset fingerprints, validation
+records, process peak RSS and host/GPU/energy metadata. Reject
+numerical mismatches before computing paired speedups and retain
+partial evidence. Require matching results across rounds. The
+hash describes the final verified trial; it is not a full
+independent per-trial reference. No arbitrary performance threshold
+or universal speedup claim. A specific panel epilogue regression
+may require the already planned E7c1/E7c2 isolation.
+
+No runtime change, no CI performance job. Local cross-build
+compilation, collector execution and measurements have not been
+performed by the agent. Next: collect the two host archives,
+verify qualification and address any numerical/performance
+regression before E8. E8-E12 and FP32-before-Metal remain in force.

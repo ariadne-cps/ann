@@ -703,3 +703,44 @@ No root, governor changes, or system-wide affinity changes are needed.
 Do not start the collector inside taskset with a single allowed CPU.
 Use a fresh output directory if a prior attempt was interrupted.
 No performance execution in CI.
+
+
+### E7d matched E6/E7 activation qualification
+
+Run on each maintainer host independently (macOS ARM64 and Ubuntu
+x86-64). E6 is pinned to d1efd040864f9e58244a7da7ee3555ff975cd117;
+E7 runtime sources are pinned to 268a79da37e1b4a8f55961b03e0ba511098ebc8c.
+Use the same current harness and CMake hook for both separate
+Release worktree builds; CMake 3.19+ and Python 3.11+ are required.
+From the current ANN repository root:
+
+    git pull --ff-only origin main
+    git worktree add --detach ../ann-e6 d1efd040864f9e58244a7da7ee3555ff975cd117
+    hook="$PWD/benchmarks/e7_common_harness.cmake"
+    cmake -S ../ann-e6 -B ../ann-e6/build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_PROJECT_AriadneAnn_INCLUDE="$hook"
+    cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_PROJECT_AriadneAnn_INCLUDE="$hook"
+    cmake --build ../ann-e6/build-release --parallel --target benchmark_engine
+    cmake --build build-release --parallel --target benchmark_engine
+
+If ann-e6 already exists, verify its exact checkout instead of
+recreating it. Keep the two builds separate, with the same compiler,
+configuration and no loader overrides. CMake initializes needed
+dependencies. Do not edit historical sources. The hook remains in
+the cache; use -U CMAKE_PROJECT_AriadneAnn_INCLUDE on a subsequent
+ordinary configuration if desired.
+
+    python3 benchmarks/run_engine_e7.py --build-dir build-release --e6-build-dir ../ann-e6/build-release --output ../ann-e7-qualification
+    tar -czf ../ann-e7-qualification.tar.gz -C .. ann-e7-qualification
+
+Use a distinct archive name per host and a fresh output directory
+for any retry. The collector performs untimed library probes before
+and after the campaign, checks the common source and normalized
+compile commands, Release configuration and dependency pins,
+and records actual loaded ANN library and executable hashes.
+It runs 47 cases, four balanced rounds (376 processes, 2632
+measured trials, two warmups per process). It verifies raw trial
+statistics, path markers, exact binary result and workload hashes
+and epoch records, rejecting mismatches instead of calculating
+a speedup for them. The digest covers the final verified trial;
+existing per-trial oracles remain in force. Peak RSS is not
+allocator accounting. All data are host-local; no CI timing runs.
