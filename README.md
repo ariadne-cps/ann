@@ -788,3 +788,41 @@ the legacy speedup_e6_over_e7 field in isolation denotes E6/E7c2.
 The same numerical fingerprints must match across all three builds
 and rounds. The existing loader probes and build/configuration gates
 apply to all three. No phase instrumentation or CI timing.
+
+### E7d4 focused three-build phase diagnostics
+
+Reuse the three already-built E6/E7c1/E7c2 executables from E7d3.
+No new worktree or reconfiguration is needed if the builds and
+common harness are unchanged. This is a separate instrumented
+campaign; do not combine its timings with E7d3 uninstrumented
+performance evidence. From the ANN repository root:
+
+    git pull --ff-only origin main
+
+On M3:
+
+    python3 benchmarks/run_engine_e7.py --phase-diagnostics --build-dir build-release --e6-build-dir ../ann-e6/build-release-ninja --e7c1-build-dir ../ann-e7c1/build-release --output ../ann-e7-phases-m3
+    tar -czf ../ann-e7-phases-m3.tar.gz -C .. ann-e7-phases-m3
+
+On Xeon:
+
+    python3 benchmarks/run_engine_e7.py --phase-diagnostics --build-dir build-release --e6-build-dir ../ann-e6/build-release --e7c1-build-dir ../ann-e7c1/build-release --output ../ann-e7-phases-xeon
+    tar -czf ../ann-e7-phases-xeon.tar.gz -C .. ann-e7-phases-xeon
+
+Four Tanh workloads (Quadrotor step, Multidimensional step and
+five epochs, Cartpole five epochs), each with automatic candidate
+and forced sample-major E5 paths, B64. Six balanced three-build
+orders, eight cases, 144 measured processes, 48 three-build
+blocks and 1008 individual phase trials per host. Seven measured
+trials and two warmups per process. Keep all raw phase samples,
+phase medians and signed phase-median differences, residual,
+work counts and epoch validation. All three builds and both
+paths must match workload and final-result fingerprints.
+The final validation pass is timed for fixed epochs; the initial
+validation is preparation outside Runner timing. Trace allocation,
+input checking and prediction production are included in the
+forward/packing timer. Individual phase medians need not sum
+to the median total. Process RSS includes diagnostic/oracle
+overhead and is not an allocation measurement. The existing
+phase-only CLI does not emit the raw-samples affinity markers.
+No production changes, no CI timing runs.

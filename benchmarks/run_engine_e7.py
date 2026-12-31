@@ -18,6 +18,7 @@ import sys
 from inspect_engine_libraries import find_loaded_library
 from run_engine_baseline import capture, digest
 from run_engine_dispatch import inspect_build, verify
+from run_engine_phase_diagnostics import PHASES, parse_phase_samples
 from run_packed_affine import energy, hardware, timestamp
 
 E6_SHA = "d1efd040864f9e58244a7da7ee3555ff975cd117"
@@ -85,6 +86,27 @@ def isolation_cases():
     )
     by_id = {case["id"]: case for case in cases()}
     return [by_id[name] for name in requested]
+
+
+def phase_cases():
+    requested = (
+        "quadrotor-b64-tanh-train_step-candidate",
+        "multidimensional-b64-tanh-train_step-candidate",
+        "multidimensional-b64-tanh-train_epochs-candidate",
+        "cartpole-b64-tanh-train_epochs-candidate",
+    )
+    by_id = {case["id"]: case for case in cases()}
+    result = []
+    for name in requested:
+        original = by_id[name]
+        calls = (original["epochs"] *
+                 ((original["dataset_size"] + original["batch"] - 1) // original["batch"])
+                 if original["operation"] == "train_epochs" else 1)
+        for path in ("candidate", "e5"):
+            result.append(dict(original, id=name.removesuffix("-candidate") + "-" + path,
+                               path=path, training_calls=calls,
+                               workload_id=name.removesuffix("-candidate")))
+    return result
 
 
 def campaign_schedule(workload, modes, rounds):
@@ -190,9 +212,42 @@ def sha(value):
     return value
 
 
-def verify_trials(csv_path, stderr_path, case):
+def verify_trials(csv_path, stderr_path, case, instrumented=False):
     result = verify(csv_path, stderr_path, case, case["path"], SAMPLES, WARMUPS)
     lines = stderr_path.read_text(errors="replace").splitlines()
+    if instrumented:
+        if any(line.startswith("raw_sample,") for line in lines):
+            raise RuntimeError("Unexpected uninstrumented raw sample in phase campaign")
+        result["phase_samples"] = parse_phase_samples(lines, case, result)
+    else:
+        verify_uninstrumented_samples(lines, case, result)
+    if one(lines, "hidden_activation") != case["activation"]:
+        raise RuntimeError("Hidden activation mismatch")
+    operation, fingerprint = one(lines, "result_sha256").split(",")
+    if operation != case["operation"]:
+        raise RuntimeError("Result operation mismatch")
+    result["workload_sha256"] = sha(one(lines, "workload_sha256"))
+    result["result_sha256"] = sha(fingerprint)
+    epoch = case["operation"] in ("train_epochs", "time_to_target")
+    dataset = one(lines, "dataset_sha256", required=epoch)
+    if epoch:
+        result["dataset_sha256"] = sha(dataset)
+        if case["operation"] == "train_epochs" and (
+                result["validation"]["completed_epochs"] != case["epochs"]):
+            raise RuntimeError("Fixed epoch workload incomplete")
+        if instrumented and result["validation"]["steps"] != case["training_calls"]:
+            raise RuntimeError("Fixed epoch optimizer update count mismatch")
+    elif dataset is not None:
+        raise RuntimeError("Unexpected epoch dataset digest")
+    if not instrumented:
+        for stage in ("before", "after"):
+            for key in ("process_affinity", "main_thread_migrations"):
+                value = one(lines, f"{key}_{stage}")
+                result[f"{key}_{stage}"] = None if value == "unavailable" else value
+    return result
+
+
+def verify_uninstrumented_samples(lines, case, result):
     if any(line.startswith("phase_sample,") for line in lines):
         raise RuntimeError("Phase instrumentation must be disabled")
     rows = list(csv.reader(line for line in lines if line.startswith("raw_sample,")))
@@ -215,28 +270,7 @@ def verify_trials(csv_path, stderr_path, case):
     }.items():
         if not math.isclose(result[key], expected, rel_tol=1e-12, abs_tol=1e-6):
             raise RuntimeError(f"Raw samples do not reproduce {key}")
-    if one(lines, "hidden_activation") != case["activation"]:
-        raise RuntimeError("Hidden activation mismatch")
-    operation, fingerprint = one(lines, "result_sha256").split(",")
-    if operation != case["operation"]:
-        raise RuntimeError("Result operation mismatch")
     result["raw_samples_ns"] = values
-    result["workload_sha256"] = sha(one(lines, "workload_sha256"))
-    result["result_sha256"] = sha(fingerprint)
-    epoch = case["operation"] in ("train_epochs", "time_to_target")
-    dataset = one(lines, "dataset_sha256", required=epoch)
-    if epoch:
-        result["dataset_sha256"] = sha(dataset)
-        if case["operation"] == "train_epochs" and (
-                result["validation"]["completed_epochs"] != case["epochs"]):
-            raise RuntimeError("Fixed epoch workload incomplete")
-    elif dataset is not None:
-        raise RuntimeError("Unexpected epoch dataset digest")
-    for stage in ("before", "after"):
-        for key in ("process_affinity", "main_thread_migrations"):
-            value = one(lines, f"{key}_{stage}")
-            result[f"{key}_{stage}"] = None if value == "unavailable" else value
-    return result
 
 
 def loader_probe(identity, output, label):
@@ -281,6 +315,8 @@ def main():
     parser.add_argument("--e6-build-dir", type=Path, default=Path("../ann-e6/build-release"))
     parser.add_argument("--e7c1-build-dir", type=Path,
                         help="Enable focused three-build E6/E7c1/E7c2 isolation")
+    parser.add_argument("--phase-diagnostics", action="store_true",
+                        help="Separate instrumented three-build training phase campaign")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--conditions", default="")
     args = parser.parse_args()
@@ -301,6 +337,9 @@ def main():
             "DYLD_PRINT_LIBRARIES", "ARIADNE_ANN_PROFILE_WAIT")):
         parser.error("Unset external loader/profiling overrides before comparison")
     isolation = args.e7c1_build_dir is not None
+    instrumented = args.phase_diagnostics
+    if instrumented and not isolation:
+        parser.error("--phase-diagnostics requires --e7c1-build-dir")
     modes = ISOLATION_MODES if isolation else MODES
     rounds = 6 if isolation else ROUNDS
     candidate_mode = modes[-1]
@@ -336,11 +375,12 @@ def main():
         if len(entries) != 1 or Path(entries[0]).resolve() != hook.resolve():
             raise RuntimeError("Both builds must use the same common CMake hook")
     output = args.output.resolve()
-    workload = isolation_cases() if isolation else cases()
+    workload = phase_cases() if instrumented else (isolation_cases() if isolation else cases())
     schedule = campaign_schedule(workload, modes, rounds)
     identity = {
-        "campaign": ("E7d3-focused-epilogue-isolation" if isolation else
-                     "E7d-matched-FP64-engine"), "instrumented": False,
+        "campaign": ("E7d4-training-phase-isolation" if instrumented else
+                     "E7d3-focused-epilogue-isolation" if isolation else
+                     "E7d-matched-FP64-engine"), "instrumented": instrumented,
         "started_utc": timestamp(), "builds": builds,
         "runtime_trees": {mode: runtime_trees(Path(build["root"]), "HEAD")
                           for mode, build in builds.items()},
@@ -348,7 +388,8 @@ def main():
         "collector_sha256": digest(Path(__file__)),
         "helper_sha256": {name: digest(Path(__file__).with_name(name)) for name in
                           ("inspect_engine_libraries.py", "run_engine_baseline.py",
-                           "run_engine_dispatch.py", "run_packed_affine.py")},
+                           "run_engine_dispatch.py", "run_packed_affine.py",
+                           "run_engine_phase_diagnostics.py")},
         "hardware": host, "system": platform.system(), "release": platform.release(),
         "machine": machine, "conditions": args.conditions, "energy_before": energy(root),
         "rounds": rounds, "samples": SAMPLES, "warmups": WARMUPS,
@@ -376,7 +417,7 @@ def main():
                    "--shape", case["shape"], "--batch-size", str(case["batch"]),
                    "--operation", case["operation"], "--hidden-activation", case["activation"],
                    "--samples", str(SAMPLES), "--warmups", str(WARMUPS),
-                   "--raw-samples", "--result-digest"]
+                   "--phase-diagnostics" if instrumented else "--raw-samples", "--result-digest"]
         if case["path"]:
             command += ["--forward-path", case["path"]]
         if "epochs" in case:
@@ -396,7 +437,7 @@ def main():
                 run = subprocess.run(command, cwd=build["root"], stdout=stdout, stderr=stderr)
             record["returncode"] = run.returncode
             run.check_returncode()
-            result = verify_trials(csv_path, stderr_path, case)
+            result = verify_trials(csv_path, stderr_path, case, instrumented)
             record["result"] = result
             record["status"] = "completed"
             return result
@@ -424,19 +465,45 @@ def main():
             baseline, candidate = results["e6"], results[candidate_mode]
             signature = tuple(baseline.get(key) for key in
                               ("workload_sha256", "result_sha256", "dataset_sha256", "validation"))
-            if fingerprints.setdefault(case["id"], signature) != signature:
-                raise RuntimeError(f"Numerical result changed between rounds: {case['id']}")
+            # For phase diagnostics, compare candidate and forced sample-major
+            # fingerprints too, not only the three revisions within one path.
+            key = case.get("workload_id", case["id"])
+            if fingerprints.setdefault(key, signature) != signature:
+                raise RuntimeError(f"Numerical result changed between rounds/paths: {case['id']}")
             paired = {
                 "round": round_index, "case": case["id"],
-                "speedup_e6_over_e7": baseline["median_ns"] / candidate["median_ns"],
                 "median_ns": {mode: value["median_ns"] for mode, value in results.items()},
                 "peak_rss_bytes": {mode: value["peak_rss_bytes"] for mode, value in results.items()},
                 "result_sha256": baseline["result_sha256"],
             }
-            if isolation:
-                paired["speedup_e6_over_e7c1"] = baseline["median_ns"] / results["e7c1"]["median_ns"]
-                paired["speedup_e7c1_over_e7c2"] = results["e7c1"]["median_ns"] / candidate["median_ns"]
-                paired["speedup_e6_over_e7c2"] = paired["speedup_e6_over_e7"]
+            if instrumented:
+                phase_keys = (*PHASES, "residual_ns")
+                medians = {
+                    mode: {phase: statistics.median(sample[phase] for sample in value["phase_samples"])
+                           for phase in phase_keys}
+                    for mode, value in results.items()
+                }
+                paired["phase_median_ns"] = medians
+                paired["instrumented_elapsed_ratio_e6_over_e7c1"] = (
+                    baseline["median_ns"] / results["e7c1"]["median_ns"])
+                paired["instrumented_elapsed_ratio_e7c1_over_e7c2"] = (
+                    results["e7c1"]["median_ns"] / candidate["median_ns"])
+                paired["instrumented_elapsed_ratio_e6_over_e7c2"] = (
+                    baseline["median_ns"] / candidate["median_ns"])
+                paired["phase_median_delta_ns"] = {
+                    name: {phase: medians[after][phase] - medians[before][phase]
+                           for phase in phase_keys}
+                    for name, before, after in (
+                        ("e7c1_minus_e6", "e6", "e7c1"),
+                        ("e7c2_minus_e7c1", "e7c1", "e7c2"),
+                        ("e7c2_minus_e6", "e6", "e7c2"))
+                }
+            else:
+                paired["speedup_e6_over_e7"] = baseline["median_ns"] / candidate["median_ns"]
+                if isolation:
+                    paired["speedup_e6_over_e7c1"] = baseline["median_ns"] / results["e7c1"]["median_ns"]
+                    paired["speedup_e7c1_over_e7c2"] = results["e7c1"]["median_ns"] / candidate["median_ns"]
+                    paired["speedup_e6_over_e7c2"] = paired["speedup_e6_over_e7"]
             identity["paired"].append(paired)
             save()
         actual_schedule = [(record["round"], record["case_order_index"], record["case"],

@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d3b three-build isolation complete on M3/Xeon; Quadrotor regression predates E7c2, multidimensional epochs incur a repeatable additional E7c2 cost; phase and earlier-change isolation pending |
+| E7 | Operator fusion and activation optimization | E7d3b three-build isolation complete; E7d4a focused phase diagnostic collector implemented; local diagnostic evidence and performance gate pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5981,3 +5981,56 @@ refinement against evidence, preserving Identity/ReLU gains,
 ordered checked arithmetic and the E6 dispatch envelope.
 No host-specific policy, CI performance run or premature E8.
 This commit changes only the design record.
+
+### E7d4a focused comparative training phase diagnostics (2026-12-31)
+
+Parent `fad965b26be157e6861fd50cdb3952adc4ad8ac5`: 18/18 CI checks successful at
+preparation; no reported failure. Extend run_engine_e7.py with
+--phase-diagnostics requiring the existing three-build isolation
+option. Reuse the unchanged common harness and E6 phase timing
+API/parser rather than introducing a second timer implementation.
+Do not rebuild the E6/E7c1/E7c2 numerical code or change its
+dispatch. Retain all common build, runtime-tree, loader, hash
+and numerical verification gates. Both uninstrumented E7 modes
+retain their original workload and ordering.
+
+Select four existing Tanh workloads at B64: Quadrotor training
+step, Multidimensional training step and five epochs, Cartpole
+five epochs (positive control). For each compare the automatic
+candidate path and forced sample-major E5 path on all three
+revisions. E5 here is a traversal control within each revision,
+not a historical E5 executable. Eight cases, six balanced
+permutations per case, 144 measured processes, 48 matched
+three-arm blocks and 1008 measured phase trials per host.
+Each trial records either one optimizer update or 80 updates
+and the final validation of five epochs on 1024 training
+states. Seven trials and two warmups. Require exact workload,
+dataset and final-result fingerprints across revisions, rounds
+and both paths for the same workload.
+
+Reuse parse_phase_samples to check all individual trial
+ordinals, training call counts, phase sums, and reconstruction
+of total median/min/max/MAD/p95. Retain traced-forward/packing
+(including trace allocation, input checks and predictions),
+loss/cotangent, reverse sweep, optimizer/commit, validation
+and residual. Record per-process phase medians and signed
+differences of phase medians within each three-build block.
+Instrumented elapsed ratios have distinct field names, never
+the uninstrumented speedup fields. Medians of component times
+need not sum to the total median; the residual is computed
+per trial before aggregation. Final fixed-epoch validation is
+timed, initial validation belongs to untimed preparation.
+Existing phase-only CLI does not emit raw-samples process
+affinity/migration markers; no new harness required. RSS is
+retained but includes diagnostic and oracle effects; it is
+not allocator accounting.
+
+Use existing qualified builds on both hosts if unchanged;
+README gives exact commands. This diagnostic campaign is not
+a replacement for E7d3 uninstrumented performance evidence.
+No new runtime optimization, no CI performance execution.
+The new collector mode has not been run on the maintainer
+hosts. Next use phase and path contrasts to choose the
+smallest justified refinement or earlier-change isolation,
+then qualify that refinement uninstrumented. Preserve the
+E7 performance gate and the FP32/accelerator roadmap.
