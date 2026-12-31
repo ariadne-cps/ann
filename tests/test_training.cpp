@@ -711,12 +711,12 @@ class TestTraining : public Testing::ContextFixture {
             compare_state(warm.export_checkpoint(), cold.export_checkpoint());
         };
         run(16u, true, 0.25);
-        const auto capacity = Detail::TrainingAccess::retained_trace_capacity(warm);
+        const auto retained_trace_values = Detail::TrainingAccess::retained_trace_capacity(warm);
         const auto* address = Detail::TrainingAccess::retained_trace_address(warm);
-        ARIADNE_TESTING_PROVE(capacity >= 16u * (2u * 33u + 35u + 1u));
+        ARIADNE_TESTING_PROVE(retained_trace_values >= 16u * (2u * 33u + 35u + 1u));
         run(5u, false, -0.5);
         run(16u, true, 0.75);
-        ARIADNE_TESTING_EXPECT_EQUAL(Detail::TrainingAccess::retained_trace_capacity(warm), capacity);
+        ARIADNE_TESTING_EXPECT_EQUAL(Detail::TrainingAccess::retained_trace_capacity(warm), retained_trace_values);
         ARIADNE_TESTING_PROVE(Detail::TrainingAccess::retained_trace_address(warm) == address);
 
         const auto before = warm.export_checkpoint();

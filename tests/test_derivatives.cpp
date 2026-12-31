@@ -1007,11 +1007,11 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                 first.sample(n)[0] = static_cast<double>(n + 1u);
         }
         const auto* address = storage.data();
-        const auto capacity = storage.capacity();
+        const auto retained_trace_values = storage.capacity();
         {
             Detail::ForwardTraceBatch smaller(network, 3u, &storage);
             ARIADNE_TESTING_PROVE(smaller.sample(0).data() == address);
-            ARIADNE_TESTING_EXPECT_EQUAL(storage.capacity(), capacity);
+            ARIADNE_TESTING_EXPECT_EQUAL(storage.capacity(), retained_trace_values);
             ARIADNE_TESTING_EXPECT_EQUAL(storage.size(), std::size_t{3});
             // Reuse is not a promise of zeroed old values.
             ARIADNE_TESTING_EXPECT_EQUAL(smaller.sample(2)[0], 3.0);
