@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d5b onset localized to compact traces; E7d6a controlled glibc intervention collector implemented; local allocation evidence and performance qualification pending |
+| E7 | Operator fusion and activation optimization | E7d6b controlled glibc intervention reverses compact-trace regression and fault discontinuity; portable scratch/lifetime refinement and uninstrumented qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -6418,3 +6418,128 @@ separate. Qualify actual runtime changes with uninstrumented
 matched benchmarks; no M3 repeat for this glibc-specific
 experiment, no CI timing, no E8 advancement. The collector has
 not been executed on the target host at preparation.
+
+### E7d6b controlled allocator evidence (2026-12-31)
+
+Archive ann-e7-allocator-xeon.tar.gz independently read and hashed:
+55a0205882b009d52ae0531358e55babf8dfe005aac2bafc42c04a968e1deda0.
+Measured collector checkout `99bdca19d5f4f0155206f6a1d88a9203fe03b3a3`: 18/18
+CI checks successful at verification. Xeon W-2155, glibc 2.39,
+4096-byte pages, GCC 13.3, Unix Makefiles, Release -O3 -DNDEBUG.
+Both builds have matching normalized compile commands, compiler,
+CMake configuration and dependency pins; source tree IDs match
+GitHub E7b and E7c1. Default environment is clean; fixed512 records
+only glibc.malloc.mmap_threshold=524288. Governor schedutil at both
+endpoints. No continuous frequency/thermal evidence.
+Archive contains logs and manifest, not executables or libraries.
+Binary hashes are reported rather than independently recomputed.
+Default-environment before/after loader records match and identify
+distinct libraries; raw loader logs contain the expected paths and
+fingerprints.
+
+Campaign complete: 96/96 successful measured processes, 672 phase
+trials, 24 four-arm blocks. Independently reconstructed per-trial
+phase sums/residuals, all min/max/median/MAD/p95, six contrasts per
+block and revision-by-policy interactions. Checked workload settings,
+path/panel markers, RSS records, exact execution order and all final
+trial fingerprints across revisions/policies/paths/rounds. Every
+fixed epoch trial reports 80 training calls; final records five
+epochs, 80 updates. No major faults in measured children.
+All 12 optional strace runs completed and archive file hashes match
+their manifest entries; traced workload/result digests agree with
+the timed runs. No traced timings used below. Fault counters cover
+whole child lifetime, not only timed work.
+
+Paired median elapsed ratios, E7b/E7c1 (wins out of four), and
+median paired whole-child minor-fault difference E7c1 minus E7b:
+
+| B64 Tanh workload/path | Default ratio | Fixed512 ratio | Default fault delta | Fixed512 fault delta |
+|---|---:|---:|---:|---:|
+| Quadrotor step candidate | .903555 (1) | 1.075414 (4) | +2000 | +20.5 |
+| Quadrotor step E5 | .911497 (0) | 1.061994 (4) | +2000 | +20.5 |
+| Multidimensional epochs candidate | .994043 (0) | 1.011198 (4) | +39916.5 | -98686.5 |
+| Multidimensional epochs E5 | .958346 (0) | 1.016898 (4) | +70420.5 | -98680 |
+| Cartpole epochs candidate | 1.057335 (4) | 1.110471 (4) | -2696 | -9833 |
+| Cartpole epochs E5 | 1.023055 (4) | 1.070204 (3) | -140 | -6480 |
+
+Quadrotor: paired median optimizer/commit difference c1-b changes
+from +351.53 to +0.57 us candidate and from +352.06 to +7.89 us E5.
+Pooled individual-trial optimizer medians in ms (28 per cell):
+
+| Path | b default | c1 default | b fixed | c1 fixed |
+|---|---:|---:|---:|---:|
+| Candidate | .41547 | .69265 | .40203 | .39748 |
+| E5 | .39312 | .68074 | .39126 | .40370 |
+
+Fixed512 reduces c1 elapsed median by 15.73% candidate and 14.75%
+E5 (paired within revision). b changes +0.34% and -0.20%.
+c1 wins all eight fixed-policy comparisons versus b. The excess
+minor-fault difference is reduced by about 99% on both paths.
+Retain the one default candidate win and all other observations.
+Together with unchanged optimizer code evidence from E7d5, this
+controlled intervention strongly supports an allocation-policy
+mediated cost; not a new optimizer algorithm regression.
+
+Multidimensional: fixed512 reverses the relative regression in
+all eight matched comparisons, but worsens ABSOLUTE elapsed time
+of b and c1 respectively by 29.30%/27.00% candidate and
+24.28%/17.21% E5 (paired median fixed/default ratios).
+Pooled candidate totals in ms: 815.10/821.03 default versus
+1053.26/1042.21 fixed (b/c1). Whole-child median minor faults:
+227923.5/267840 default versus 1163692/1065005.5 fixed.
+Consequently the fixed threshold is not a generally beneficial
+policy, and the relative reversal must not be called an absolute
+improvement. Cartpole remains a positive control; one adverse
+fixed-policy E5 round is retained.
+
+Separate syscall traces (one process per candidate arm, all
+counts include setup/warmups/oracles/teardown):
+- Quadrotor: default b/c1 have 16/57 brk calls, with 1/10
+  downward changes in returned break addresses; fixed 20/21
+  calls, 3/3 downward changes. Default anonymous mmap requests
+  of 282624 bytes occur 10/13 times, with matching unmap counts;
+  trace-size-class requests 401408 (b) and 200704 (c1) occur
+  once each. None of these sizes occurs under fixed512.
+- Multidimensional: default b/c1 have 1121/1343 brk calls,
+  268/335 downward changes; both have 8 anonymous maps of
+  1138688 bytes. Under fixed512 each has 3663 maps of 1138688
+  bytes and 36 of 528384 bytes, with matching unmap counts.
+  b additionally has 720 anonymous maps of 798720 bytes and
+  matching unmaps, absent in c1 (consistent with 80 steps x
+  nine warmup/measured trials and the old logical trace size).
+  c1 still has 1290 brk calls, including 640 downward changes
+  of 397312 bytes; b has 8 brk calls, no downward changes.
+- Cartpole: default b/c1 have 575/44 brk calls; fixed512
+  2069/83. c1 retains far fewer faults than b in both settings.
+
+The syscall counts and requested sizes directly establish
+different memory acquisition/release behavior. Size associations
+to C++ buffers are consistent with their logical sizes, not
+site-level allocation attribution. No stack traces or phase-local
+fault counters. The glibc setting changes threshold adjustment
+and can affect heap trimming as well; do not identify mmap alone
+as the sole cause. Whole-process RSS is not live scratch or
+allocator accounting. No policy change for users or deployment.
+
+Decision: stop expanding the allocator-policy experiment. Proceed
+to a portable reusable-scratch/lifetime refinement, keeping
+activation-aware compact traces, numerical checks, rollback,
+independent sessions and safe concurrent read-only operations.
+First inspect exact ownership, public interfaces, trace and
+gradient return lifetimes, and optimizer snapshot/moment copies.
+Separate reusable non-observable working buffers from checkpoint
+state; do not retain unbounded capacities or use mutable global
+or thread-local scratch as a shortcut. Start with the narrowest
+training path change that demonstrably removes repeated large
+allocations/releases, with explicit scratch ownership and
+bounded capacity policy. Preserve standalone differentiation and
+inference semantics; consider later reuse in them only if warranted.
+Qualify failures, reset/copy/move/session semantics and capacity
+behavior functionally. Then use focused default-allocator matched
+runs on Xeon and M3 with E6 and current E7 controls; include
+Quadrotor, multidimensional epochs and Cartpole, both paths,
+and numerical oracles. Keep phase/allocator evidence separate
+from uninstrumented performance gate. Earlier reverse and c2
+epilogue costs remain open; no blanket reversion, E8 advancement,
+external CPU backend, or CI timing. This increment records
+evidence and next design gate only, no runtime changes.
