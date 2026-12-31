@@ -92,16 +92,26 @@ ActivationRow select_activation_row(NeuralActivation activation) {
     }
 }
 
-double activation_derivative(NeuralActivation activation,
-                             double preactivation, double activated) {
-    static constexpr double (*const table[])(double, double) = {
-        [](double, double) { return 1.0; },
-        [](double pre, double) { return pre > 0.0 ? 1.0 : 0.0; },
-        [](double, double act) { return 1.0 - act * act; },
-        [](double, double act) { return act * (1.0 - act); },
-        [](double pre, double) { return sigmoid(pre); },
-    };
-    return table[static_cast<unsigned>(activation)](preactivation, activated);
+/** @brief Scalar local derivative selected at layer granularity by reverse_trace.
+ *  Preserve the existing formulas and the computational ReLU derivative
+ *  at zero. The checked multiplication by the upstream adjoint remains
+ *  a separate operation in the reverse sweep.
+ */
+template<NeuralActivation Activation>
+double activation_derivative([[maybe_unused]] double preactivation,
+                             [[maybe_unused]] double activated) {
+    if constexpr (Activation == NeuralActivation::Identity)
+        return 1.0;
+    else if constexpr (Activation == NeuralActivation::Relu)
+        return preactivation > 0.0 ? 1.0 : 0.0;
+    else if constexpr (Activation == NeuralActivation::Tanh)
+        return 1.0 - activated * activated;
+    else if constexpr (Activation == NeuralActivation::Sigmoid)
+        return activated * (1.0 - activated);
+    else {
+        static_assert(Activation == NeuralActivation::Softplus);
+        return sigmoid(preactivation);
+    }
 }
 
 void validate_input(const NeuralNetwork& network,
@@ -307,15 +317,39 @@ void reverse_trace(
         const auto layer_input = index == 0
                                    ? std::span<const double>(input)
                                    : layout.activation(row, index - 1u, layer.inputs);
-        for (std::size_t o = 0; o < layer.outputs; ++o) {
-            const double local = activation_derivative(
-                layer.activation, preactivated[o], activated[o]);
-            const double delta = DenseKernel::finite_product(upstream[o], local);
-            DenseKernel::write_gradient<Accumulate>(
-                parameter_gradient[layer.biases_offset + o], delta);
-            const std::size_t weight_offset = layer.weights_offset + o * layer.inputs;
-            reverse_kernel(parameters.subspan(weight_offset, layer.inputs), layer_input, delta,
-                           parameter_gradient.subspan(weight_offset, layer.inputs), previous);
+        // Select a homogeneous derivative once for the layer. The same
+        // loop body is instantiated for each activation, retaining the
+        // selected checked row kernel and increasing output order.
+        const auto reverse_layer = [&]<NeuralActivation Activation>() {
+            for (std::size_t o = 0; o < layer.outputs; ++o) {
+                const double local = activation_derivative<Activation>(
+                    preactivated[o], activated[o]);
+                const double delta = DenseKernel::finite_product(upstream[o], local);
+                DenseKernel::write_gradient<Accumulate>(
+                    parameter_gradient[layer.biases_offset + o], delta);
+                const std::size_t weight_offset = layer.weights_offset + o * layer.inputs;
+                reverse_kernel(parameters.subspan(weight_offset, layer.inputs), layer_input, delta,
+                               parameter_gradient.subspan(weight_offset, layer.inputs), previous);
+            }
+        };
+        switch (layer.activation) {
+            case NeuralActivation::Identity:
+                reverse_layer.template operator()<NeuralActivation::Identity>();
+                break;
+            case NeuralActivation::Relu:
+                reverse_layer.template operator()<NeuralActivation::Relu>();
+                break;
+            case NeuralActivation::Tanh:
+                reverse_layer.template operator()<NeuralActivation::Tanh>();
+                break;
+            case NeuralActivation::Sigmoid:
+                reverse_layer.template operator()<NeuralActivation::Sigmoid>();
+                break;
+            case NeuralActivation::Softplus:
+                reverse_layer.template operator()<NeuralActivation::Softplus>();
+                break;
+            default:
+                throw std::invalid_argument("Unknown neural activation");
         }
         upstream = previous;
     }

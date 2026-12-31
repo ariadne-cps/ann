@@ -950,7 +950,25 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                 default: throw std::invalid_argument("Unknown test activation");
             }
         };
+        const auto reference_derivative = [&](NeuralActivation activation, double pre, double act) {
+            switch (activation) {
+                case NeuralActivation::Identity: return 1.0;
+                case NeuralActivation::Relu: return pre > 0.0 ? 1.0 : 0.0;
+                case NeuralActivation::Tanh: return 1.0 - act * act;
+                case NeuralActivation::Sigmoid: return act * (1.0 - act);
+                case NeuralActivation::Softplus: return reference(NeuralActivation::Sigmoid, pre);
+                default: throw std::invalid_argument("Unknown test activation");
+            }
+        };
         const std::vector<std::vector<double>> inputs{{1.0}, {1.0}, {1.0}};
+        std::vector<std::vector<double>> cotangents(inputs.size(),
+                                                   std::vector<double>(biases.size()));
+        for (std::size_t n = 0; n < inputs.size(); ++n) {
+            for (std::size_t j = 0; j < biases.size(); ++j) {
+                constexpr double seeds[]{-0.0, 0.0, -2.0, 1.0};
+                cotangents[n][j] = seeds[(n + j) % 4u];
+            }
+        }
         for (auto activation: {NeuralActivation::Identity, NeuralActivation::Relu,
                                NeuralActivation::Tanh, NeuralActivation::Sigmoid,
                                NeuralActivation::Softplus}) {
@@ -966,17 +984,43 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                 snapshot, inputs, Batch::BatchAffinePath::Direct, 4u);
             const auto packed = Batch::infer_batch_with_path(
                 snapshot, inputs, Batch::BatchAffinePath::PackedPair, 4u);
+            const auto sum = session.differentiate_batch(inputs, cotangents);
+            const auto mean = session.differentiate_batch(inputs, cotangents,
+                                                          NeuralGradientReduction::Mean);
+            std::vector<NeuralGradientResult> singles;
+            for (std::size_t n = 0; n < inputs.size(); ++n)
+                singles.push_back(session.differentiate(inputs[n], cotangents[n]));
             for (std::size_t j = 0; j < biases.size(); ++j) {
                 const double affine = std::fma(-0.0, 1.0, biases[j]);
-                const auto expected = std::bit_cast<std::uint64_t>(reference(activation, affine));
+                const double act = reference(activation, affine);
+                const auto expected = std::bit_cast<std::uint64_t>(act);
                 ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(single.at(j)), expected);
+                const double local = reference_derivative(activation, affine, act);
+                double reduced = 0.0;
                 for (std::size_t n = 0; n < inputs.size(); ++n) {
+                    const double delta = cotangents[n][j] * local;
+                    reduced = std::fma(1.0, delta, reduced);
+                    for (const auto index: {j, biases.size() + j}) {
+                        // Each input is +1, so weight and bias gradients
+                        // have exactly the same bits, including signed zero.
+                        ARIADNE_TESTING_EXPECT_EQUAL(
+                            std::bit_cast<std::uint64_t>(singles[n].parameter_gradient.at(index)),
+                            std::bit_cast<std::uint64_t>(delta));
+                    }
                     ARIADNE_TESTING_EXPECT_EQUAL(
                         std::bit_cast<std::uint64_t>(sample_major.at(n).at(j)), expected);
                     ARIADNE_TESTING_EXPECT_EQUAL(
                         std::bit_cast<std::uint64_t>(direct.at(n).at(j)), expected);
                     ARIADNE_TESTING_EXPECT_EQUAL(
                         std::bit_cast<std::uint64_t>(packed.at(n).at(j)), expected);
+                }
+                for (const auto index: {j, biases.size() + j}) {
+                    ARIADNE_TESTING_EXPECT_EQUAL(
+                        std::bit_cast<std::uint64_t>(sum.parameter_gradient.at(index)),
+                        std::bit_cast<std::uint64_t>(reduced));
+                    ARIADNE_TESTING_EXPECT_EQUAL(
+                        std::bit_cast<std::uint64_t>(mean.parameter_gradient.at(index)),
+                        std::bit_cast<std::uint64_t>(reduced / static_cast<double>(inputs.size())));
                 }
             }
         }

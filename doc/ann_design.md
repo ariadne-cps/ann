@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7a forward activation-row dispatch implemented; functional and matched local qualification pending; reverse dispatch and fusion follow |
+| E7 | Operator fusion and activation optimization | E7a/b forward and reverse activation dispatch implemented; functional and matched local qualification pending; fusion follows |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5413,3 +5413,41 @@ ARM64 and x86-64 hosts, including activation-sensitive workloads and
 unchanged controls. Do not claim a performance improvement from source
 inspection. Preserve the FP32/accelerator roadmap and E8-E12 gates.
 No performance execution in CI.
+
+### E7b homogeneous reverse activation dispatch (2026-12-31)
+
+Parent `abb38397e2aa8c99bc85edaa30cccc8c802b2009`: 17/18 CI checks successful at
+preparation; no reported failure. Extend the E7a dispatch granularity
+change to the reverse sweep. Previously each output neuron selected
+its scalar activation derivative through a function-pointer table.
+Now select the homogeneous activation once per layer/sample and
+instantiate the same reverse output loop with that derivative.
+The existing checked dense reverse row kernel is still selected once
+per layer, independently of activation. No new temporary delta row,
+heap allocation, second sweep, device-specific reverse algorithm
+or changed trace layout is introduced.
+
+Keep the five derivative formulas and the computational ReLU
+derivative at zero. Keep the separately checked upstream-times-local
+product, bias write/reduction, parameter product and checked
+adjoint FMA, including signed-zero behavior and increasing output
+and sample accumulation orders. No fast-math, approximate
+transcendentals, altered dispatch envelope or new reduction order.
+The change is a compile-time specialization of one common loop;
+it is not a new fused arithmetic operation. Actual generated code
+and performance still need qualification.
+
+Extend the E7a independent scalar-formula oracle to standalone VJP
+and batch Sum/Mean parameter gradients for all five activation kinds,
+extreme finite inputs, subnormals, signed zeros and different
+cotangents. Existing mixed-network input-adjoint, overflow, finite
+difference and training/checkpoint tests remain applicable.
+The master records implementation, not a local speedup or a
+completed CI qualification.
+
+Next: E7c examine operator fusion and avoid redundant trace/activation
+traffic only where the checked arithmetic and failure semantics can
+be preserved. Then E7d compare source-pinned matched Release builds
+with the E6 baseline on current ARM64 and x86-64 hosts, including
+activation-sensitive cases and unchanged controls. No performance
+execution in CI; preserve the FP32-before-Metal and E8-E12 gates.
