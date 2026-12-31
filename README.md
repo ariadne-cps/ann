@@ -613,3 +613,31 @@ available with --rounds 6. Keep M3 and Xeon evidence separate.
 Inspect all paired observations, adverse rounds, RSS and target
 censoring; process peak RSS is a high-water mark, not isolated
 operation allocation accounting. No performance execution in CI.
+
+
+### E6d Xeon focused regression retest
+
+The E6d archives show a specific Xeon W-2155 concern: multidimensional
+B64 one-step training was slower than E5 in two of three rounds,
+while inference and multi-epoch training were positive. Before
+changing the shared dispatch policy, repeat only the two outlier
+workloads in a six-round, three-mode retest (E3, forced E5, automatic
+candidate). The collector refuses non-Linux, non-x86-64 hosts and
+checks the reported CPU model is Xeon W-2155. All six permutations
+of the three launch positions are used once; every case therefore
+has six observations per mode and balanced launch positions.
+
+From the Xeon repository root, after pulling main and building the
+pinned E3 worktree plus current Release benchmark_engine:
+
+    python3 benchmarks/run_engine_dispatch.py --focused-xeon --build-dir build-release --e3-build-dir ../ann-e3/build-release --output ../ann-e6d-xeon-focused
+    tar -czf ../ann-e6d-xeon-focused.tar.gz -C .. ann-e6d-xeon-focused
+
+The focused campaign has 36 measured processes (two cases, three
+modes, six rounds). It retains each process CSV/stderr, timing
+distribution, peak RSS, build identity, executable hashes and energy
+conditions. No preflight or CI timing is added. Do not compare
+absolute times with M3. If multidimensional B64 training regresses
+again, profile forward-trace production, reverse sweep and optimizer
+update separately before changing dispatch. The existing policy
+remains unchanged pending this evidence.

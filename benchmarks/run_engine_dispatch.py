@@ -208,12 +208,23 @@ def main():
     parser.add_argument("--build-dir", type=Path, default=Path("build-release"))
     parser.add_argument("--e3-build-dir", type=Path, default=Path("../ann-e3/build-release"))
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--rounds", type=int, default=3, choices=(3, 6))
+    parser.add_argument("--rounds", type=int, choices=(3, 6), default=None)
+    parser.add_argument("--focused-xeon", action="store_true",
+                        help="Six-round retest of Xeon W-2155 training outliers only")
     parser.add_argument("--conditions", default="")
     args = parser.parse_args()
+    rounds = args.rounds if args.rounds is not None else (6 if args.focused_xeon else 3)
+    if args.focused_xeon and rounds != 6:
+        parser.error("--focused-xeon requires exactly six balanced rounds")
     if sys.platform not in ("darwin", "linux"):
         parser.error("Use a macOS or Linux single-configuration Release build")
     root = Path(__file__).resolve().parents[1]
+    host_hardware = hardware(root)
+    if args.focused_xeon:
+        if platform.system() != "Linux" or platform.machine().lower() not in ("x86_64", "amd64"):
+            parser.error("--focused-xeon is restricted to Linux x86-64 Xeon W-2155")
+        if "xeon(r) w-2155" not in json.dumps(host_hardware).lower():
+            parser.error("--focused-xeon requires an Intel Xeon W-2155 host")
     current = inspect_build(args.build_dir, root)
     e3 = inspect_build(args.e3_build_dir, expected_sha=E3_SHA)
     if Path(current["root"]) == Path(e3["root"]):
@@ -222,35 +233,48 @@ def main():
     executables = {mode: Path(builds[mode]["executable"]) for mode in MODES}
     output = args.output.resolve()
     identity = {
-        "campaign": "E6d-matched-engine-dispatch",
+        "campaign": ("E6d-Xeon-focused-regression-retest" if args.focused_xeon
+                     else "E6d-matched-engine-dispatch"),
+        "focused_xeon": args.focused_xeon,
         "started_utc": timestamp(),
         "builds": builds,
         "collector_sha256": digest(Path(__file__)),
         "system": platform.system(), "release": platform.release(),
-        "machine": platform.machine(), "hardware": hardware(root),
+        "machine": platform.machine(), "hardware": host_hardware,
         "energy_before": energy(root), "conditions": args.conditions,
-        "rounds": args.rounds, "modes": MODES,
+        "rounds": rounds, "modes": MODES,
         "cases": [], "runs": [], "paired": [], "campaign_complete": False,
     }
     cases = []
-    for shape, batch in FIXED_CASES:
-        for operation in ("infer_batch", "train_step"):
+    if args.focused_xeon:
+        cases = [
+            {"id": "multidimensional-b64-train_step",
+             "shape": "multidimensional", "batch": 64,
+             "operation": "train_step"},
+            {"id": "cartpole-b64-epochs",
+             "shape": "cartpole", "batch": 64,
+             "operation": "train_epochs", "epochs": 5,
+             "dataset_size": 1024, "target_loss": 0.0},
+        ]
+    else:
+        for shape, batch in FIXED_CASES:
+            for operation in ("infer_batch", "train_step"):
+                cases.append({
+                    "id": f"{shape}-b{batch}-{operation}", "shape": shape,
+                    "batch": batch, "operation": operation,
+                })
+        for shape, batch, epochs, dataset_size in EPOCH_CASES:
             cases.append({
-                "id": f"{shape}-b{batch}-{operation}", "shape": shape,
-                "batch": batch, "operation": operation,
+                "id": f"{shape}-b{batch}-epochs", "shape": shape, "batch": batch,
+                "operation": "train_epochs", "epochs": epochs,
+                "dataset_size": dataset_size, "target_loss": 0.0,
             })
-    for shape, batch, epochs, dataset_size in EPOCH_CASES:
-        cases.append({
-            "id": f"{shape}-b{batch}-epochs", "shape": shape, "batch": batch,
-            "operation": "train_epochs", "epochs": epochs,
-            "dataset_size": dataset_size, "target_loss": 0.0,
-        })
-    for shape, batch, epochs, dataset_size, target in TARGET_CASES:
-        cases.append({
-            "id": f"{shape}-b{batch}-target", "shape": shape, "batch": batch,
-            "operation": "time_to_target", "epochs": epochs,
-            "dataset_size": dataset_size, "target_loss": target,
-        })
+        for shape, batch, epochs, dataset_size, target in TARGET_CASES:
+            cases.append({
+                "id": f"{shape}-b{batch}-target", "shape": shape, "batch": batch,
+                "operation": "time_to_target", "epochs": epochs,
+                "dataset_size": dataset_size, "target_loss": target,
+            })
     identity["cases"] = cases
     output.mkdir(parents=True, exist_ok=False)
     manifest = output / "manifest.json"
@@ -308,7 +332,7 @@ def main():
     save()
     try:
         orders = ((0, 1, 2), (1, 2, 0), (2, 0, 1))
-        for round_index in range(1, args.rounds + 1):
+        for round_index in range(1, rounds + 1):
             order = orders[(round_index - 1) % 3]
             if round_index > 3:
                 order = tuple(reversed(order))
@@ -333,16 +357,18 @@ def main():
                 if any(e5_validation[key] != candidate_validation[key] for key in keys):
                     raise RuntimeError(
                         f"E5/candidate training trajectory mismatch: {round_index} {case_id}")
+            is_target = case_id.endswith("-target")
             target_reached = (
                 e5_validation is not None
                 and e5_validation["status"] == "reached"
                 and candidate_validation["status"] == "reached"
-            ) if e5_validation is not None else None
+            ) if is_target else None
             e3_target_reached = (
                 e3_result["validation"] is not None
                 and e3_result["validation"]["status"] == "reached"
+                and e5_validation is not None
                 and e5_validation["status"] == "reached"
-            ) if e5_validation is not None else None
+            ) if is_target else None
             paired = {
                 "round": round_index, "case": case_id,
                 "median_ns": {mode: values[mode]["median_ns"] for mode in MODES},
@@ -371,6 +397,15 @@ def main():
                 "time_to_target_comparable": target_reached,
             }
             identity["paired"].append(paired)
+        if args.focused_xeon:
+            for case in cases:
+                positions = [
+                    record["order_index"] for record in identity["runs"]
+                    if record["case"]["id"] == case["id"]
+                ]
+                if len(positions) != 18 or any(positions.count(i) != 6 for i in range(3)):
+                    raise RuntimeError(
+                        f"Unbalanced six-round launch positions for {case['id']}: {positions}")
         for mode, build in builds.items():
             root_path = Path(build["root"])
             if (digest(Path(build["executable"])) != build["executable_sha256"]

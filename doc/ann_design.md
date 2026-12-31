@@ -4834,3 +4834,40 @@ converts the size_t offsets explicitly to vector::difference_type.
 That corrective commit is intentionally not a design-journal entry.
 At the time this evidence entry was prepared, its 18 CI checks were
 still running; qualification is pending their completion.
+
+
+### E6d3 Xeon focused regression retest harness (2026-12-31)
+
+Parent `6a8f9ed741b9b08de1d68277016b818ca02c55ae`: E6d2 archive hashes and raw files were independently
+rechecked. Each archive contains 171 successful processes, 57 paired
+blocks and 19 cases; manifest build identities and executable hashes
+match the E6d1 report. The Xeon multidimensional B64 train-step ratios
+remain 1.1313, 0.9519 and 0.8697, while cartpole B64 five-epoch
+training ratios are 0.9254, 1.1034 and 1.1090. The evidence supports
+a targeted retest rather than a policy change.
+
+Extend `run_engine_dispatch.py` with `--focused-xeon`, restricted
+to Linux x86-64 and an identified Intel Xeon W-2155. It runs only
+multidimensional B64 `train_step` and cartpole B64 `train_epochs`
+(five epochs, 1024 training samples), across E3, fixed E5 and public
+automatic candidate. Six rounds execute all six permutations of the
+three process launch positions, balancing each mode in every position.
+The resulting 36 processes provide six observations per mode per case
+and preserve individual timing distributions, process RSS, host/energy
+conditions, executable/build identity and all stderr/CSV evidence.
+The collector asserts the order balance and checks the E5/candidate
+training trajectory bitwise. No new kernel, production policy change,
+or CI performance job is introduced.
+
+Correct the collector's paired summary semantics at the same time:
+fixed-epoch E3/E5 and E5/candidate elapsed ratios are valid fixed-work
+comparisons; only a time-to-target comparison is censored when either
+arm fails to reach the target. Preserve raw elapsed ratios regardless.
+The full E6d collector remains three rounds by default; the focused
+Xeon mode defaults to six and rejects a different count.
+
+Next: execute the focused campaign locally on the W-2155, inspect all
+six observations per mode and both timing distributions, then decide
+whether to add phase-level training instrumentation. Until then retain
+the current shared production dispatch. No performance campaign runs
+in CI.
