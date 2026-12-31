@@ -43,6 +43,7 @@
 #include "../src/batch_forward.hpp"
 #include "../src/forward_trace.hpp"
 #include "threading/concurrency_budget.hpp"
+#include "threading/thread_manager.hpp"
 #include "threading/thread_pool.hpp"
 
 using namespace Ariadne;
@@ -1331,6 +1332,9 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
 };
 
 int main(int argc, char** argv) {
+    // Register the shared Logging thread registry before any test pool
+    // creates workers, as in the Threading parallel test suite.
+    (void)ThreadManager::instance();
     ARIADNE_TESTING_SUITE("derivatives");
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_affine_vjp_and_jacobian);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_sum_mean_and_empty);
