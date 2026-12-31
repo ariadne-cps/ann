@@ -5213,3 +5213,49 @@ No benchmark execution in CI.
 ### Approved accelerator distribution requirement (2026-12-31)
 
 Parent `dbf6574aa62a5428cd924f495bc7c2661e958b4f`: 18/18 CI checks successful at verification. The maintainer approved runtime-optional Metal/CUDA binary distribution. The architecture decision and M9 acceptance criteria above now require a single standard accelerator-capable package per qualified platform/architecture/ABI target that remains usable on CPU-only hosts. Documentation only; the E6d final uninstrumented Xeon qualification remains the next implementation task.
+
+
+### E6d5a final uninstrumented Xeon affinity campaign (2026-12-31)
+
+Parent `4214cd3e06de1efc4541cc8165d0a0666ad23d40`: 17/18 CI checks successful at
+preparation; no reported failure. Implement the final targeted
+comparison specified by E6d4c, keeping the production dispatch and
+numeric kernels unchanged. Add --raw-samples to benchmark_engine:
+emit Runner's individual measured timings after the timed operation
+and verification, mutually exclusive with --phase-diagnostics.
+Record Linux effective affinity and main-thread scheduler migration
+counter at process benchmark boundaries outside the timed regions.
+The ordinary benchmark and production APIs are unchanged.
+
+Add run_engine_final_dispatch.py: the same multidimensional B64
+train_step and cartpole B64 five-epoch cases, E5 and candidate on the
+same current Release executable, in two strata (normal inherited
+affinity and pinned to one allowed logical CPU). Six rounds per
+stratum, seven measured samples and two warmups; balanced launch,
+case and stratum positions. Keep all 48 process records, 24 paired
+blocks and 336 measured trials. Reuse E6d workload, path, RSS and
+build validation, reconstruct each process summary from its raw
+trials and check matched epoch validation records. The one-step
+bitwise checkpoint oracle remains enabled. No historical E3 arm is
+needed for this incremental comparison.
+
+The default pinned CPU is the lowest allowed logical CPU with
+readable physical package, core and SMT sibling topology; allow
+an explicit alternative. Verify effective CPU mask at both process
+boundaries. Pin only the child before exec, leaving the collector,
+SMT sibling, other workloads, governor and system clocks unchanged.
+Record child CPU time, voluntary/involuntary context switches and
+page faults for the entire child (including setup/warmups/checks).
+Main-thread migration count is optional, not process-wide; frequency
+snapshots are sysfs endpoints outside execution, not trial-level
+frequency traces. Missing values are null, never fabricated zeros.
+No privileged perf collection is required. Interpret affinity effects
+as evidence of sensitivity, not proof of cause or isolated-core
+performance. No changes to the previously approved accelerator
+roadmap, no CI performance jobs and no new kernel optimization.
+
+Next: qualify the build and collect the final archive on the Xeon.
+Analyze both strata separately, keep all adverse observations,
+and decide whether the evidence is sufficient to close E6d or
+whether a specific unresolved regression warrants investigation.
+Do not claim universal speedup or a proven OS/hardware root cause.

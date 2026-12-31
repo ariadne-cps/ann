@@ -32,6 +32,7 @@
 #include <cstdint>
 #include <cstddef>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <iomanip>
 #include <limits>
@@ -73,6 +74,36 @@ void report_peak_memory() {
     std::cerr << "process_peak_rss_bytes,unavailable\n";
 }
 
+// Linux process snapshots are deliberately outside the measured operation.
+// The scheduler migration counter concerns the main thread, not all threads.
+void report_process_environment(const char* stage) {
+#if defined(__linux__)
+    const auto field = [](const char* path, const std::string& key) {
+        std::ifstream input(path);
+        std::string line;
+        while (std::getline(input, line)) {
+            const auto colon = line.find(':');
+            if (colon == std::string::npos)
+                continue;
+            const auto last = line.find_last_not_of(" \t", colon == 0u ? 0u : colon - 1u);
+            if (last == std::string::npos || line.substr(0u, last + 1u) != key)
+                continue;
+            const auto first = line.find_first_not_of(" \t", colon + 1u);
+            if (first != std::string::npos)
+                return line.substr(first);
+        }
+        return std::string("unavailable");
+    };
+    std::cerr << "process_affinity_" << stage << ','
+              << field("/proc/self/status", "Cpus_allowed_list") << '\n'
+              << "main_thread_migrations_" << stage << ','
+              << field("/proc/self/sched", "se.nr_migrations") << '\n';
+#else
+    std::cerr << "process_affinity_" << stage << ",unavailable\n"
+              << "main_thread_migrations_" << stage << ",unavailable\n";
+#endif
+}
+
 struct Shape {
     const char* name;
     std::size_t inputs;
@@ -93,6 +124,7 @@ struct Options {
     std::string forward_path;
     unsigned panel_rows = 16u;
     bool phase_diagnostics = false;
+    bool raw_samples = false;
 };
 
 // One record per complete benchmark trial, not one record per batch.
@@ -152,6 +184,11 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                   << statistics.median << ',' << statistics.minimum << ','
                   << statistics.maximum << ',' << statistics.mad << ',' << statistics.p95
                   << ',' << statistics.count << ',' << runner.warmups() << ",1\n";
+        if (selection.raw_samples) {
+            for (std::size_t i = 0; i < times.size(); ++i)
+                std::cerr << "raw_sample," << operation << ',' << i << ','
+                          << times.values()[i] << '\n';
+        }
         if (selection.phase_diagnostics) {
             if (phase_samples.size() != static_cast<std::size_t>(runner.warmups()) + selection.samples ||
                 times.size() != selection.samples)
@@ -440,6 +477,9 @@ int main(int argc, const char* argv[]) {
                 return [&selection, name] { selection.forward_path = name; };
             }));
         parsers.append(make_unvalued_argument_parser(
+            "", "raw-samples", "Emit individual uninstrumented trial times and process metadata",
+            [&selection] { selection.raw_samples = true; }));
+        parsers.append(make_unvalued_argument_parser(
             "", "phase-diagnostics", "Record individual training phase timings",
             [&selection] { selection.phase_diagnostics = true; }));
         parsers.append(make_valued_argument_parser(
@@ -499,6 +539,8 @@ int main(int argc, const char* argv[]) {
         }
         if (selection.target_loss > 0.0 && selection.epochs == 0u)
             throw std::invalid_argument("target loss requires an epoch budget");
+        if (selection.raw_samples && (selection.phase_diagnostics || selection.operation.empty()))
+            throw std::invalid_argument("raw samples require one operation without phase diagnostics");
         if (selection.phase_diagnostics &&
             ((selection.operation != "train_step" && selection.operation != "train_epochs") ||
              (selection.forward_path != "e5" && selection.forward_path != "candidate")))
@@ -542,6 +584,8 @@ int main(int argc, const char* argv[]) {
             {"narrow-boundary", 7u, {31u, 65u}, 9u, true},
             {"shallow", 64u, {128u}, 16u, true}
         };
+        if (selection.raw_samples)
+            report_process_environment("before");
         bool matched = false;
         for (const auto& shape: shapes) {
             if (selection.shape.empty() && shape.focused_only)
@@ -559,6 +603,8 @@ int main(int argc, const char* argv[]) {
         }
         if (!matched)
             throw std::invalid_argument("unknown workload shape");
+        if (selection.raw_samples)
+            report_process_environment("after");
         report_peak_memory();
         if (wait_for_profiler) {
             std::cout.flush();

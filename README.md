@@ -671,3 +671,35 @@ bitwise; the epoch campaign compares reported validation records
 across modes. Phase timing can perturb the workload: use these data
 to localize variations, not as final uninstrumented speedup claims.
 No diagnostic performance execution in CI.
+
+
+### E6d5 final uninstrumented Xeon comparison
+
+The phase diagnostic localized the median improvement to forward
+production; intermittent slow trials were not isolated to that phase.
+The final gate compares the same two training workloads without phase
+timers, in the normal inherited CPU affinity and with one allowed
+logical CPU pinned. Six rounds per stratum, E5 and candidate from
+the same Release binary, seven measured trials and two warmups per
+process. All 48 processes and 336 individual measured trials are kept.
+No E3 build is required.
+
+From the ANN checkout root on Xeon W-2155:
+
+    git pull --ff-only origin main
+    cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+    cmake --build build-release --parallel --target benchmark_engine
+    python3 benchmarks/run_engine_final_dispatch.py --build-dir build-release --output ../ann-e6d-xeon-final
+    tar -czf ../ann-e6d-xeon-final.tar.gz -C .. ann-e6d-xeon-final
+
+The collector defaults to the lowest inherited allowed CPU with readable
+core/SMT topology; optionally select another with --cpu. It verifies
+effective affinity, retains the SMT sibling list (not reserved or
+isolated), raw trials and process CPU usage/context switches/page
+faults. Main-thread migration counter and sysfs frequency endpoint
+snapshots are collected where available; unavailable values are null.
+These are not trial-level hardware counters or proof of clock stability.
+No root, governor changes, or system-wide affinity changes are needed.
+Do not start the collector inside taskset with a single allowed CPU.
+Use a fresh output directory if a prior attempt was interrupted.
+No performance execution in CI.
