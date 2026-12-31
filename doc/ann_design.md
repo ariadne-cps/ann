@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d4b phase evidence complete; Xeon Quadrotor optimizer/commit cost and wide epoch forward/reverse costs localized; earlier-change and allocator/code-generation isolation pending |
+| E7 | Operator fusion and activation optimization | E7d4b phase evidence complete; E7d5a four-build onset and code/page-fault diagnostic collector implemented; local evidence and performance gate pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -6178,3 +6178,67 @@ this regression and keep comprehensive allocator accounting
 in E12. No system-wide tuning, host-specific dispatch, weaker
 arithmetic checks, CI timing or premature E8. This commit
 records evidence only; no numerical code changes.
+
+### E7d5a earlier-change onset and optimizer code/page-fault diagnostics (2026-12-31)
+
+Parent `d07e24f4cbda47eb563e0c544854d76f330987e8`: 18/18 CI checks successful at
+preparation; no reported failure. Extend the existing E7 diagnostic
+collector, retaining the already-qualified harness and runtime
+sources. Supplying E7a and E7b build directories together with
+E7c1 and --phase-diagnostics selects four-arm onset isolation:
+E6 d1efd040864f9e58244a7da7ee3555ff975cd117,
+E7a abb38397e2aa8c99bc85edaa30cccc8c802b2009,
+E7b 79b0649920675a23ada7614e06485da954089bda,
+E7c1 8ef1d68215d64935547817a241636e9b6c22302a.
+Current E7c2 checkout supplies only the common harness/collector.
+Reuse E6/E7c1 binaries; create two independent Release worktrees
+using the same generator, compiler, hook and settings. Verify
+pinned runtime trees, distinct builds/loaded libraries, artifact
+hashes, exact fingerprints within host across revisions, paths
+and rounds, raw phase records and validation work. Verify the
+common harness checkout is clean and unchanged during collection.
+
+Use the same eight E7d4 B64 Tanh phase/path cases. Four rounds
+using a four-sequence Williams design, each sequence once per
+case, offset by case. Every arm occupies each launch position
+once and every directed adjacent pair occurs once; two forward
+and two reverse case traversals. Verify design balance before
+launch and exact execution afterward. 128 measured processes,
+32 four-arm blocks, 896 raw phase trials per host. Record all six
+pairwise elapsed ratios and signed phase-median differences.
+No new performance claim; retain E7d3 uninstrumented evidence.
+
+For each measured process collect RUSAGE_CHILDREN differences
+across the single reaped child: user/system CPU seconds,
+minor/major page faults and voluntary/involuntary context
+switches. Record inherited allocator environment without
+changing it. Whole-child counters include preparation, warmups,
+oracles and teardown; they cannot localize faults or allocations
+to optimizer/commit or establish allocator causation. No RSS
+subtraction from cumulative rusage. This is observational
+memory evidence, not the controlled allocator experiment.
+
+On Linux, additionally identify the training.cpp object from
+the recorded compile command, record its SHA-256 before/after,
+and after measurements save relocation-aware disassembly and
+symbols for that object plus disassembly and ordinary/dynamic
+symbols for the actually loaded ANN library, using available
+objdump/nm. Record command status, versions, output hashes
+and missing tools. Examine the optimizer implementation,
+inlined helpers, calls and relocation/symbol targets; identical
+source or object hashes alone cannot establish equal linked
+execution, and different addresses alone are not a code
+difference. No disassembly comparison or allocation measurement
+has yet been performed. M3 captures whole-child counters only;
+the particular emitted-code investigation targets Xeon.
+
+Next determine the first affected revision, inspect optimizer
+machine-code evidence and compare child page-fault distributions.
+If the anomaly first appears with trace compaction, use a
+separate focused local allocator-policy/allocation experiment
+to test the size/reuse hypothesis before changing numerical
+code. Keep wide epoch forward/reverse and Cartpole controls.
+Do not treat instrumented timings as final performance evidence.
+No new runtime code, harness changes, host-specific dispatch,
+CI performance jobs or premature E8. E7-E12 and the approved
+FP32/accelerator roadmap remain in force.

@@ -11,6 +11,7 @@ from pathlib import Path
 import platform
 import re
 import shlex
+import shutil
 import statistics
 import subprocess
 import sys
@@ -24,6 +25,9 @@ from run_packed_affine import energy, hardware, timestamp
 E6_SHA = "d1efd040864f9e58244a7da7ee3555ff975cd117"
 E7_RUNTIME_SHA = "268a79da37e1b4a8f55961b03e0ba511098ebc8c"
 E7C1_SHA = "8ef1d68215d64935547817a241636e9b6c22302a"
+E7A_SHA = "abb38397e2aa8c99bc85edaa30cccc8c802b2009"
+E7B_SHA = "79b0649920675a23ada7614e06485da954089bda"
+EARLIER_MODES = ("e6", "e7a", "e7b", "e7c1")
 MODES = ("e6", "e7")
 ISOLATION_MODES = ("e6", "e7c1", "e7c2")
 ACTIVATIONS = ("identity", "relu", "tanh", "sigmoid", "softplus")
@@ -111,8 +115,19 @@ def phase_cases():
 
 def campaign_schedule(workload, modes, rounds):
     isolation = len(modes) == 3
-    permutations = list(itertools.permutations(modes))
-    if rounds != (len(permutations) if isolation else 4):
+    earlier = len(modes) == 4
+    if len(modes) not in (2, 3, 4):
+        raise RuntimeError("Unexpected arm count")
+    if earlier:
+        # Four-sequence Williams design: every mode occupies every
+        # position once and every directed adjacent pair occurs once.
+        # Cyclically offset the sequence index by case.
+        permutations = [tuple(modes[(index + offset) % 4]
+                              for offset in (0, 1, 3, 2))
+                        for index in range(4)]
+    else:
+        permutations = list(itertools.permutations(modes))
+    if rounds != (len(permutations) if isolation or earlier else 4):
         raise RuntimeError("Unexpected campaign round count")
     schedule = []
     for round_index in range(1, rounds + 1):
@@ -120,7 +135,7 @@ def campaign_schedule(workload, modes, rounds):
         traversal = workload if forward else list(reversed(workload))
         for case_position, case in enumerate(traversal):
             original = workload.index(case)
-            if isolation:
+            if isolation or earlier:
                 order = permutations[(round_index - 1 + original) % len(permutations)]
             else:
                 order = modes if (round_index + original) % 2 else tuple(reversed(modes))
@@ -128,7 +143,7 @@ def campaign_schedule(workload, modes, rounds):
     # Verify both position and full-order balance before launching children.
     for case in workload:
         blocks = [block for block in schedule if block[2]["id"] == case["id"]]
-        expected_orders = permutations if isolation else permutations * 2
+        expected_orders = permutations if isolation or earlier else permutations * 2
         if sorted(block[3] for block in blocks) != sorted(expected_orders):
             raise RuntimeError(f"Unbalanced permutations: {case['id']}")
         positions = [block[1] for block in blocks]
@@ -136,6 +151,13 @@ def campaign_schedule(workload, modes, rounds):
         expected_positions = [original, len(workload) - 1 - original] * (rounds // 2)
         if sorted(positions) != sorted(expected_positions):
             raise RuntimeError(f"Unbalanced case traversal: {case['id']}")
+        if earlier:
+            for position in range(4):
+                if sorted(block[3][position] for block in blocks) != sorted(modes):
+                    raise RuntimeError(f"Unbalanced arm position: {case['id']}")
+            adjacent = [pair for block in blocks for pair in zip(block[3], block[3][1:])]
+            if sorted(adjacent) != sorted(itertools.permutations(modes, 2)):
+                raise RuntimeError(f"Unbalanced adjacent pairs: {case['id']}")
     return schedule
 
 
@@ -309,14 +331,88 @@ def loader_probe(identity, output, label):
             "workload_sha256": sha(one(lines, "workload_sha256"))}
 
 
+def training_object(build):
+    # The compile database identifies the actual object of the unchanged
+    # training translation unit. Never select one by a recursive glob.
+    entries = [entry for entry in build["engine_compile_commands"]
+               if Path(entry["file"]).name == "training.cpp"]
+    if len(entries) != 1:
+        raise RuntimeError("Expected one training translation unit")
+    entry = entries[0]
+    arguments = entry.get("arguments") or shlex.split(entry["command"])
+    output = entry.get("output")
+    if output is None:
+        if arguments.count("-o") != 1:
+            raise RuntimeError("Cannot identify training.cpp object output")
+        index = arguments.index("-o") + 1
+        if index == len(arguments):
+            raise RuntimeError("Missing training.cpp object output")
+        output = arguments[index]
+    path = (Path(entry["directory"]) / output).resolve()
+    if not path.is_file() or not path.is_relative_to(Path(build["executable"]).parents[1]):
+        raise RuntimeError(f"Training object is missing or outside its build: {path}")
+    return path
+
+
+def code_evidence(build, probe, output, label):
+    # Separate untimed Linux diagnostics. Save complete relocation-aware
+    # object disassembly and linked disassembly/symbols, rather than infer
+    # code identity from a source hash or compare address-dependent text
+    # automatically. No profiler, interposer or privileged operation.
+    obj = training_object(build)
+    library = Path(probe["library"])
+    result = {"training_object": str(obj), "training_object_sha256": digest(obj),
+              "library": str(library), "library_sha256": digest(library),
+              "commands": {}}
+    if result["library_sha256"] != probe["library_sha256"]:
+        raise RuntimeError(f"Library changed before code inspection: {label}")
+    for tool, flags, target, suffix in (
+            ("objdump", ("-drC",), obj, "training-object.disassembly.txt"),
+            ("nm", ("-anC",), obj, "training-object.symbols.txt"),
+            ("objdump", ("-dC",), library, "linked-library.disassembly.txt"),
+            ("nm", ("-anC",), library, "linked-library.symbols.txt"),
+            ("objdump", ("-T", "-C"), library, "linked-library.dynamic-symbols.txt")):
+        executable = shutil.which(tool)
+        if not executable:
+            result["commands"][suffix] = {"available": False, "reason": f"{tool} not found"}
+            continue
+        command = [executable, *flags, str(target)]
+        path = output / f"{label}.{suffix}"
+        errors = output / f"{label}.{suffix}.stderr"
+        with path.open("wb") as stdout, errors.open("wb") as stderr:
+            run = subprocess.run(command, cwd=build["root"], stdout=stdout, stderr=stderr)
+        result["commands"][suffix] = {
+            "available": True, "command": command, "returncode": run.returncode,
+            "tool_version": subprocess.run([executable, "--version"], text=True,
+                                            capture_output=True).stdout.splitlines()[:2],
+            "stdout": path.name, "stdout_sha256": digest(path),
+            "stderr": errors.name, "stderr_sha256": digest(errors),
+        }
+    return result
+
+
+def child_usage_delta(before, after):
+    # RUSAGE_CHILDREN includes the complete child lifetime (startup,
+    # warmups, preparation, timed work, oracles and teardown). It is not
+    # a phase-local or per-allocation counter. Only one child is reaped
+    # between these two snapshots.
+    return {field: getattr(after, field) - getattr(before, field)
+            for field in ("ru_utime", "ru_stime", "ru_minflt", "ru_majflt",
+                          "ru_nvcsw", "ru_nivcsw")}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=Path("build-release"))
     parser.add_argument("--e6-build-dir", type=Path, default=Path("../ann-e6/build-release"))
     parser.add_argument("--e7c1-build-dir", type=Path,
                         help="Enable focused three-build E6/E7c1/E7c2 isolation")
+    parser.add_argument("--e7a-build-dir", type=Path,
+                        help="With --e7b-build-dir, isolate the earlier E7 changes")
+    parser.add_argument("--e7b-build-dir", type=Path,
+                        help="With --e7a-build-dir, isolate the earlier E7 changes")
     parser.add_argument("--phase-diagnostics", action="store_true",
-                        help="Separate instrumented three-build training phase campaign")
+                        help="Separate instrumented training phase campaign")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--conditions", default="")
     args = parser.parse_args()
@@ -338,23 +434,38 @@ def main():
         parser.error("Unset external loader/profiling overrides before comparison")
     isolation = args.e7c1_build_dir is not None
     instrumented = args.phase_diagnostics
+    earlier = args.e7a_build_dir is not None or args.e7b_build_dir is not None
     if instrumented and not isolation:
         parser.error("--phase-diagnostics requires --e7c1-build-dir")
-    modes = ISOLATION_MODES if isolation else MODES
-    rounds = 6 if isolation else ROUNDS
+    if earlier and not (args.e7a_build_dir and args.e7b_build_dir and isolation and instrumented):
+        parser.error("Earlier isolation requires both E7a/E7b builds, E7c1 and --phase-diagnostics")
+    if earlier:
+        import resource
+    if capture(["git", "status", "--porcelain", "--untracked-files=no"], root):
+        raise RuntimeError("Tracked changes in the common harness checkout")
+    harness_checkout = capture(["git", "rev-parse", "HEAD"], root)
+    modes = EARLIER_MODES if earlier else ISOLATION_MODES if isolation else MODES
+    rounds = ROUNDS if earlier else 6 if isolation else ROUNDS
     candidate_mode = modes[-1]
     builds = {"e6": inspect_build(args.e6_build_dir, expected_sha=E6_SHA)}
+    if earlier:
+        builds["e7a"] = inspect_build(args.e7a_build_dir, expected_sha=E7A_SHA)
+        builds["e7b"] = inspect_build(args.e7b_build_dir, expected_sha=E7B_SHA)
     if isolation:
         builds["e7c1"] = inspect_build(args.e7c1_build_dir, expected_sha=E7C1_SHA)
-    builds[candidate_mode] = inspect_build(args.build_dir, root)
+    if not earlier:
+        builds[candidate_mode] = inspect_build(args.build_dir, root)
     old = builds["e6"]
     if (len({value["root"] for value in builds.values()}) != len(modes)
             or len({value["executable"] for value in builds.values()}) != len(modes)):
         raise RuntimeError("Separate worktree/build directories required")
     if runtime_trees(root, "HEAD") != runtime_trees(root, E7_RUNTIME_SHA):
         raise RuntimeError("E7 runtime or dependency source differs from E7c2")
-    if isolation and runtime_trees(Path(builds["e7c1"]["root"]), "HEAD") != runtime_trees(root, E7C1_SHA):
-        raise RuntimeError("E7c1 runtime or dependency source differs from pinned revision")
+    pinned = {"e6": E6_SHA, "e7a": E7A_SHA, "e7b": E7B_SHA,
+              "e7c1": E7C1_SHA, "e7c2": E7_RUNTIME_SHA, "e7": E7_RUNTIME_SHA}
+    for mode, build in builds.items():
+        if runtime_trees(Path(build["root"]), "HEAD") != runtime_trees(root, pinned[mode]):
+            raise RuntimeError(f"{mode} runtime or dependency source differs from pinned revision")
     for mode in modes[1:]:
         new = builds[mode]
         if pins(old) != pins(new):
@@ -378,10 +489,12 @@ def main():
     workload = phase_cases() if instrumented else (isolation_cases() if isolation else cases())
     schedule = campaign_schedule(workload, modes, rounds)
     identity = {
-        "campaign": ("E7d4-training-phase-isolation" if instrumented else
+        "campaign": ("E7d5-earlier-change-isolation" if earlier else
+                     "E7d4-training-phase-isolation" if instrumented else
                      "E7d3-focused-epilogue-isolation" if isolation else
                      "E7d-matched-FP64-engine"), "instrumented": instrumented,
         "started_utc": timestamp(), "builds": builds,
+        "harness_checkout": harness_checkout,
         "runtime_trees": {mode: runtime_trees(Path(build["root"]), "HEAD")
                           for mode, build in builds.items()},
         "harness_sha256": digest(harness), "hook_sha256": digest(hook),
@@ -396,6 +509,16 @@ def main():
         "cases": workload, "modes": modes, "loader_before": {}, "loader_after": {},
         "runs": [], "paired": [], "campaign_complete": False,
     }
+    if earlier:
+        identity["allocator_environment"] = {
+            key: value for key, value in os.environ.items()
+            if key == "GLIBC_TUNABLES" or key.startswith(("MALLOC_", "Malloc"))
+        }
+        identity["child_usage_scope"] = "whole child lifetime; CPU seconds and event counts"
+        identity["code_evidence"] = {}
+        identity["training_objects_before"] = (
+            {mode: digest(training_object(build)) for mode, build in builds.items()}
+            if sys.platform == "linux" else None)
     output.mkdir(parents=True, exist_ok=False)
     manifest = output / "manifest.json"
 
@@ -434,7 +557,11 @@ def main():
         stderr_path = output / (name + ".stderr.txt")
         try:
             with csv_path.open("w") as stdout, stderr_path.open("w") as stderr:
+                before = resource.getrusage(resource.RUSAGE_CHILDREN) if earlier else None
                 run = subprocess.run(command, cwd=build["root"], stdout=stdout, stderr=stderr)
+                if earlier:
+                    record["child_usage"] = child_usage_delta(
+                        before, resource.getrusage(resource.RUSAGE_CHILDREN))
             record["returncode"] = run.returncode
             run.check_returncode()
             result = verify_trials(csv_path, stderr_path, case, instrumented)
@@ -484,19 +611,15 @@ def main():
                     for mode, value in results.items()
                 }
                 paired["phase_median_ns"] = medians
-                paired["instrumented_elapsed_ratio_e6_over_e7c1"] = (
-                    baseline["median_ns"] / results["e7c1"]["median_ns"])
-                paired["instrumented_elapsed_ratio_e7c1_over_e7c2"] = (
-                    results["e7c1"]["median_ns"] / candidate["median_ns"])
-                paired["instrumented_elapsed_ratio_e6_over_e7c2"] = (
-                    baseline["median_ns"] / candidate["median_ns"])
+                contrasts = tuple(itertools.combinations(modes, 2))
+                for before, after in contrasts:
+                    paired[f"instrumented_elapsed_ratio_{before}_over_{after}"] = (
+                        results[before]["median_ns"] / results[after]["median_ns"])
                 paired["phase_median_delta_ns"] = {
-                    name: {phase: medians[after][phase] - medians[before][phase]
-                           for phase in phase_keys}
-                    for name, before, after in (
-                        ("e7c1_minus_e6", "e6", "e7c1"),
-                        ("e7c2_minus_e7c1", "e7c1", "e7c2"),
-                        ("e7c2_minus_e6", "e6", "e7c2"))
+                    f"{after}_minus_{before}": {
+                        phase: medians[after][phase] - medians[before][phase]
+                        for phase in phase_keys}
+                    for before, after in contrasts
                 }
             else:
                 paired["speedup_e6_over_e7"] = baseline["median_ns"] / candidate["median_ns"]
@@ -522,8 +645,18 @@ def main():
             if inspect_build(Path(build["executable"]).parents[1], Path(build["root"]),
                              build["checkout"]) != build:
                 raise RuntimeError(f"Build identity changed: {mode}")
+            if earlier and sys.platform == "linux":
+                evidence = code_evidence(build, identity["loader_after"][mode], output, mode)
+                if evidence["training_object_sha256"] != identity["training_objects_before"][mode]:
+                    raise RuntimeError(f"Training object changed: {mode}")
+                identity["code_evidence"][mode] = evidence
+                save()
+        if earlier and sys.platform != "linux":
+            identity["code_evidence"] = {"available": False, "reason": "Linux optimizer investigation"}
         if (len(identity["runs"]) != len(modes) * rounds * len(workload)
                 or len(identity["paired"]) != rounds * len(workload)
+                or capture(["git", "rev-parse", "HEAD"], root) != harness_checkout
+                or capture(["git", "status", "--porcelain", "--untracked-files=no"], root)
                 or digest(harness) != identity["harness_sha256"]
                 or digest(hook) != identity["hook_sha256"]
                 or digest(Path(__file__)) != identity["collector_sha256"]

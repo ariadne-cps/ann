@@ -826,3 +826,63 @@ to the median total. Process RSS includes diagnostic/oracle
 overhead and is not an allocation measurement. The existing
 phase-only CLI does not emit the raw-samples affinity markers.
 No production changes, no CI timing runs.
+
+### E7d5a earlier-change and optimizer diagnostics
+
+Use the existing E6 and E7c1 builds, and add E7a and E7b only.
+The current checkout supplies the unchanged common harness and
+collector; its E7c2 executable is not used in this campaign.
+From the ANN checkout root, on each host:
+
+    git pull --ff-only origin main
+    git worktree add --detach ../ann-e7a abb38397e2aa8c99bc85edaa30cccc8c802b2009
+    git worktree add --detach ../ann-e7b 79b0649920675a23ada7614e06485da954089bda
+    hook="$PWD/benchmarks/e7_common_harness.cmake"
+
+Use generator Ninja on M3 or "Unix Makefiles" on Xeon, consistent
+with the existing E6/E7c1 builds:
+
+    generator=Ninja
+    # On Xeon instead: generator="Unix Makefiles"
+    for revision in e7a e7b; do
+        cmake -S "../ann-$revision" -B "../ann-$revision/build-release" -G "$generator" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_PROJECT_AriadneAnn_INCLUDE="$hook" &&
+        cmake --build "../ann-$revision/build-release" --parallel --target benchmark_engine || break
+    done
+
+If either worktree exists, verify its pinned SHA instead of
+recreating it. Do not mix generators or compiler settings.
+
+On M3:
+
+    python3 benchmarks/run_engine_e7.py --phase-diagnostics --e6-build-dir ../ann-e6/build-release-ninja --e7a-build-dir ../ann-e7a/build-release --e7b-build-dir ../ann-e7b/build-release --e7c1-build-dir ../ann-e7c1/build-release --output ../ann-e7-earlier-m3 &&
+    tar -czf ../ann-e7-earlier-m3.tar.gz -C .. ann-e7-earlier-m3
+
+On Xeon:
+
+    python3 benchmarks/run_engine_e7.py --phase-diagnostics --e6-build-dir ../ann-e6/build-release --e7a-build-dir ../ann-e7a/build-release --e7b-build-dir ../ann-e7b/build-release --e7c1-build-dir ../ann-e7c1/build-release --output ../ann-e7-earlier-xeon &&
+    tar -czf ../ann-e7-earlier-xeon.tar.gz -C .. ann-e7-earlier-xeon
+
+Four revisions, four balanced Williams sequences per case (each
+revision occupies every launch position and each directed adjacent
+pair occurs once), the same eight diagnostic cases as E7d4, seven
+measured trials and two warmups: 128 measured processes, 32 matched
+four-build blocks, 896 measured trials per host. Retain the six
+pairwise phase and elapsed contrasts, exact fingerprints, raw data
+and original build/loader gates.
+
+For each measured child, capture whole-process CPU seconds,
+minor/major page faults and voluntary/involuntary context switches.
+These counters include startup, preparation, warmups, verification
+and teardown and cannot identify the optimizer phase or allocation
+sites. Record inherited allocator environment; do not change it.
+On Linux, also retain training.cpp object SHA-256, relocation-aware
+object disassembly, symbol table, loaded ANN shared library
+disassembly and symbol tables after the timed campaign; record tool
+versions, failures and missing tools. GNU objdump and nm (binutils)
+are useful for this inspection. The object must be the one named
+by the compile database and its hash must remain unchanged.
+Code identity needs inspection of instructions, relocations and
+linked symbols, not raw address-dependent disassembly equality.
+No allocator interposition, privileged profiling or system tuning.
+A controlled allocator-policy experiment remains a separate next
+step if the onset evidence warrants it. No performance work in CI.
