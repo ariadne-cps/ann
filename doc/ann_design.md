@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d matched M3 and Xeon evidence complete; E7d3a focused three-build isolation collector implemented; local isolation and performance gate pending |
+| E7 | Operator fusion and activation optimization | E7d3b three-build isolation complete on M3/Xeon; Quadrotor regression predates E7c2, multidimensional epochs incur a repeatable additional E7c2 cost; phase and earlier-change isolation pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5864,3 +5864,120 @@ new historical build have not been executed on the maintainer
 hosts at this increment. E7 performance gate remains open;
 do not infer the cause or proceed to E8 before analyzing the
 three-build measurements. E8-E12 and FP32-before-Metal unchanged.
+
+### E7d3b three-build isolation evidence (2026-12-31)
+
+Parent `80c52f6df1c61b3d457f2d0e355477d03043398d`: 18/18
+CI checks successful at verification. Independently computed archive
+SHA-256:
+- ann-e7-isolation-xeon.tar.gz:
+  `8c48d0003b9859d53d308332b56b1dab765bf2bcefcd9fe988c6c00e8d829bb2`
+- ann-e7-isolation-m3.tar.gz:
+  `0f75da75eb188a61b1163d23d8e1d59a87af97668338d8256d5f7a8834fd831b`
+
+Both campaigns complete: 540/540 successful measured processes,
+3780 raw measured trials, 180 matched three-build blocks (90
+per host), 540 pairwise comparisons of process medians. Reconstructed
+all min/max/median/MAD/p95 statistics and ratios from the archived
+CSV and stderr trial records. Verified shape, activation, parameter
+count, seed, batch, worker and warmup/sample counts, dispatch and
+validation panel markers, RSS, final-trial result/workload/dataset
+fingerprints and epoch validation records. All three builds and
+all six rounds match numerical fingerprints within each case and
+host; fixed epochs complete five epochs and 80 updates. Verified
+the exact executed schedule including all six permutations and
+case traversal positions. Normalized engine compile commands and
+recorded CMake configuration match within each host. Before/after
+loader probes identify one distinct ANN library per build, consistent
+with the recorded paths. Executable/library SHA-256 values are
+manifest-reported, not independently recomputed without the binaries.
+
+E6 checkout d1efd040864f9e58244a7da7ee3555ff975cd117, E7c1
+8ef1d68215d64935547817a241636e9b6c22302a, E7c2 runtime
+268a79da37e1b4a8f55961b03e0ba511098ebc8c (current checkout
+80c52f6df1c61b3d457f2d0e355477d03043398d). Runtime tree IDs
+match GitHub for all three revisions. Both archives record common
+harness SHA-256 76a4635b77455a4eaec7f1ab1a73a2c6481906aca003621ac8afb365246474f1,
+hook a56a992108f7705c02fd14130d4db4f6388e7c89275c3fbe89679563315859f0,
+collector db33783c201a1a7a0e3cb84992542c3cf7c8d484cd46294c75cccbc72b9916f4.
+Xeon GCC 13.3 / Unix Makefiles; M3 AppleClang 21 / Ninja.
+M3 AC power, low power off and no reported thermal/performance
+warning in endpoint snapshots; Xeon schedutil. These are not
+continuous clock/temperature traces.
+
+Paired medians with wins out of six in parentheses. Each ratio
+is computed within a matched block; multiplying separately
+reported medians need not recover the total median.
+
+| Case | Xeon E6/c1 | Xeon c1/c2 | Xeon E6/c2 | M3 E6/c1 | M3 c1/c2 | M3 E6/c2 |
+|---|---:|---:|---:|---:|---:|---:|
+| Quadrotor B64 Tanh step | .97200 (0) | 1.01065 (5) | .99025 (2) | 1.02667 (6) | .99752 (3) | 1.01949 (6) |
+| Multidimensional B64 Tanh five epochs | .98875 (1) | .99620 (0) | .98463 (1) | .99797 (2) | .99565 (0) | .99383 (0) |
+| Quadrotor B64 Tanh infer | .98195 (1) | 1.05606 (5) | 1.02898 (5) | 1.02351 (4) | .98495 (1) | 1.01036 (4) |
+| Multidimensional B64 Tanh infer | 1.00864 (5) | 1.00228 (5) | 1.01005 (5) | 1.00764 (5) | .99446 (1) | 1.00241 (5) |
+| Multidimensional B64 Tanh step | 1.00856 (4) | .99994 (3) | 1.00983 (4) | .99826 (1) | .99769 (2) | .99596 (1) |
+| Stress B64 Tanh infer | 1.00814 (4) | .99868 (2) | 1.00586 (4) | 1.00246 (6) | .99745 (2) | 1.00090 (4) |
+| Stress B64 Tanh step | 1.01181 (5) | 1.00130 (3) | 1.01524 (6) | 1.00194 (5) | .99836 (2) | 1.00027 (3) |
+| Cartpole B64 Tanh five epochs | 1.05038 (5) | 1.00689 (4) | 1.05760 (6) | 1.03727 (6) | .99078 (0) | 1.02850 (6) |
+| Cartpole B64 ReLU infer | 1.09345 (6) | 1.05444 (5) | 1.15849 (6) | 1.08883 (6) | .99756 (1) | 1.08465 (6) |
+| Cartpole B64 ReLU step | 1.13925 (6) | 1.01716 (5) | 1.14692 (6) | 1.03602 (6) | 1.00466 (4) | 1.04098 (6) |
+| Cartpole B64 Identity infer | 1.15583 (6) | 1.10544 (6) | 1.26679 (6) | 1.13294 (6) | 1.01250 (5) | 1.14539 (6) |
+| Cartpole B64 Identity step | 1.08206 (6) | 1.00710 (4) | 1.07916 (6) | 1.04472 (6) | 1.00116 (4) | 1.04672 (6) |
+| Cartpole B64 Softplus step | 1.01054 (4) | 1.01554 (5) | 1.02852 (6) | 1.02767 (6) | .99834 (3) | 1.02620 (6) |
+| Pendulum B16 Softplus step | 1.01658 (5) | 1.01393 (5) | 1.02827 (6) | 1.03046 (5) | 1.01440 (4) | 1.03939 (5) |
+| Pendulum B1 Tanh single | 1.05344 (6) | .98706 (1) | 1.03889 (6) | 1.03148 (3) | 1.03228 (4) | 1.06227 (4) |
+
+All 90 paired-ratio medians per host: Xeon E6/c1 1.01658
+(64/90 wins), c1/c2 1.00629 (58/90), E6/c2 1.02910 (75/90);
+M3 E6/c1 1.02446 (73/90), c1/c2 .99820 (36/90), E6/c2
+1.02508 (68/90). E6/c2 case medians favor E7c2 in 13/15
+cases on each host. These are descriptive heterogeneous ratios.
+
+Interpretation:
+- Quadrotor Xeon training regression is already present before
+  E7c2: E7c1 loses 6/6 vs E6 (~2.88% more time). E7c2
+  partially recovers the loss, winning 5/6 vs E7c1. Removing
+  E7c2 would not resolve this regression. Quadrotor inference
+  likewise improves from c1 to c2 on Xeon.
+- Multidimensional epochs: c2 loses to c1 all six rounds on
+  both hosts; incremental time increase ~0.38% Xeon and
+  ~0.44% M3. E7c1 also has a negative median vs E6 (~1.14%
+  Xeon, ~0.20% M3), although the M3 earlier contribution
+  is small and not consistently adverse. E7c2 vs E6 remains
+  ~1.56% slower Xeon and ~0.62% M3. The added cost of the
+  c2 revision is reproducible for this workload; the internal
+  cause (calls, locality, code generation, etc.) is not established.
+- The M3 Cartpole epochs positive control also loses 6/6
+  c2 vs c1, while retaining a substantial total gain vs E6.
+  Identity/ReLU benefits remain, particularly on Xeon.
+  Stress, narrow Softplus and short Tanh inference no longer
+  show negative total case medians on either host. No universal
+  reversal or host-specific policy is justified.
+- M3 multidimensional epoch RSS: paired medians c1-E6 +544
+  KiB, c2-c1 +16 KiB, c2-E6 +576 KiB. M3 multidimensional
+  step c1-E6 +1208 KiB, c2-c1 zero; Stress step c1-E6 -768
+  KiB, c2-c1 -16 KiB. Epoch increase recurs and appears
+  primarily before c2; process RSS does not identify allocation
+  sites or establish causal attribution. Xeon epoch total
+  RSS median difference zero.
+
+Decision: retain current code and E7 performance gate open.
+Next perform focused phase diagnostics on the existing three
+builds for Quadrotor B64 step, Multidimensional B64 step/five
+epochs, and Cartpole B64 five epochs positive control, with
+identical common harness, phase instrumentation outside the
+unmeasured qualification protocol, and explicit production
+candidate plus matched sample-major controls where useful.
+Localize forward/packing, reverse, optimizer and validation
+cost separately; keep uninstrumented E7d3 as performance
+evidence. If the earlier loss remains localized, isolate E7a
+(abb38397e2aa8c99bc85edaa30cccc8c802b2009), E7b
+(79b0649920675a23ada7614e06485da954089bda) and E7c1 on the
+affected phases/workloads rather than repeating the entire
+matrix. Inspect trace allocation/capacity and epoch validation
+behavior, including the reproducible M3 RSS increase; retain
+full allocator accounting for E12. Evaluate a common epilogue
+refinement against evidence, preserving Identity/ReLU gains,
+ordered checked arithmetic and the E6 dispatch envelope.
+No host-specific policy, CI performance run or premature E8.
+This commit changes only the design record.
