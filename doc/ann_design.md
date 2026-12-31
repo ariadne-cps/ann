@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d6b allocator sensitivity demonstrated; E7d7a bounded session-owned trace reuse implemented; functional and default-allocator performance qualification pending |
+| E7 | Operator fusion and activation optimization | E7d7a bounded trace reuse implemented; E7d7b matched default-allocator collector implemented; local performance qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -6606,3 +6606,51 @@ reuse should be driven by those results, not introduced in a
 single broad refactoring. E7 performance gate stays open;
 earlier reverse and c2 epilogue issues remain separate. No
 CI performance execution or E8 advancement.
+
+### E7d7b default-allocator matched reusable-trace qualification (2026-12-31)
+
+Parent test-only shadowing fix `539f0dd1b32fe22592c2d9af414c58a8724781c6`: 17/18
+CI checks successful at preparation, no known failure. E7d7a runtime
+is unchanged. Extend the existing shared E7 collector with a separate
+--e7c2-build-dir mode, comparing qualified E6, historical E7c2
+(268a79da37e1b4a8f55961b03e0ba511098ebc8c) and current reusable
+trace runtime (ff4c7ff0c7bbceaa57e47c8b9a6b449a588d1c81).
+Pin runtime/dependency trees; allow subsequent test and document
+changes. Use the same common benchmark source, hook, independent
+worktrees, matching Release configuration and compiler commands,
+actual loaded library probes and artifact hashes. The historical
+E7c2 binary must be built separately before rebuilding the current
+checkout; do not identify an old main binary as the new runtime.
+Existing historical modes retain their schedules and validation.
+
+Fifteen B64 training cases: Quadrotor, Multidimensional and
+Cartpole Tanh single steps and five fixed epochs, each in both
+production candidate and forced sample-major paths; Stress Tanh
+step and Cartpole Identity/ReLU steps as candidate controls.
+Each epoch trial is 1024 examples, batch 64, five epochs, 80
+updates, starting with a fresh session and then reusing it.
+Each single-step trial starts with a fresh session, so it tests
+cold allocation/lifetime effects rather than amortized reuse.
+Epoch timing includes the first update, subsequent updates, batch
+construction and final validation; do not infer isolated warm
+step latency by subtracting unrelated medians.
+
+Six balanced permutations, 270 measured processes and 90 matched
+three-build blocks per host, seven measured trials and two warmups
+per process (1890 raw trials). Require matching workload/result/
+dataset fingerprints and validation records across revisions,
+paths and rounds; preserve all three ratios, raw trials and RSS.
+Record whole-child CPU time, minor/major faults and context switches
+on both hosts, without attributing them to individual phases or
+allocation sites. Reject inherited allocator overrides (including
+GLIBC_TUNABLES and MALLOC_/Malloc variables) in reuse mode. No
+glibc intervention or profiling in the uninstrumented comparison.
+A separate optional phase-diagnostics mode uses the identical
+matrix and distinct ratio fields, not combined with uninstrumented
+timing. Run uninstrumented first on M3 and Xeon; use phase mode
+only if needed to localize residual costs. No benchmark or runtime
+source change in this increment, no CI timing. Local collector
+execution and builds are pending. E7 gate remains open; assess
+whether lifetime reuse solves the observed allocation-sensitive
+regressions before widening scratch reuse or addressing E7b/c2
+residual costs. Preserve numerical contracts and all later gates.

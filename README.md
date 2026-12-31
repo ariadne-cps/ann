@@ -917,3 +917,52 @@ failed tracing is reported; --skip-strace explicitly opts out.
 Use a fresh output directory for a retry, preserving partial data.
 No privileged installation or tuning is required; if strace is
 already available it will be used. No CI timing.
+
+### E7d7 reusable training trace qualification
+
+Use the existing E6 build and create a separate historical E7c2
+worktree before rebuilding the current checkout. The current runtime
+must match E7d7a ff4c7ff0c7bbceaa57e47c8b9a6b449a588d1c81
+(src/include/ss/CMakeLists trees, so test/documentation fixes are
+permitted). The common harness is unchanged. From the ANN root:
+
+    git pull --ff-only origin main
+    git worktree add --detach ../ann-e7c2 268a79da37e1b4a8f55961b03e0ba511098ebc8c
+    hook="$PWD/benchmarks/e7_common_harness.cmake"
+    generator=Ninja
+    # On Xeon instead: generator="Unix Makefiles"
+    cmake -S ../ann-e7c2 -B ../ann-e7c2/build-release -G "$generator" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_PROJECT_AriadneAnn_INCLUDE="$hook" &&
+    cmake --build ../ann-e7c2/build-release --parallel --target benchmark_engine &&
+    cmake -S . -B build-release -G "$generator" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_PROJECT_AriadneAnn_INCLUDE="$hook" &&
+    cmake --build build-release --parallel --target benchmark_engine
+
+If ann-e7c2 already exists, verify its exact checkout first.
+Rebuild current consumers because the session private layout changed.
+Reuse the existing E6 executable only if its source/build identities
+and common harness still match.
+
+On M3:
+
+    python3 benchmarks/run_engine_e7.py --e6-build-dir ../ann-e6/build-release-ninja --e7c2-build-dir ../ann-e7c2/build-release --output ../ann-e7-reuse-m3 &&
+    tar -czf ../ann-e7-reuse-m3.tar.gz -C .. ann-e7-reuse-m3
+
+On Xeon:
+
+    python3 benchmarks/run_engine_e7.py --e6-build-dir ../ann-e6/build-release --e7c2-build-dir ../ann-e7c2/build-release --output ../ann-e7-reuse-xeon &&
+    tar -czf ../ann-e7-reuse-xeon.tar.gz -C .. ann-e7-reuse-xeon
+
+Default allocator environment only. Fifteen cases: Quadrotor,
+Multidimensional and Cartpole B64 Tanh cold steps and five epochs
+(80 updates on one session), both candidate and forced sample-major;
+Stress B64 Tanh step and Cartpole B64 ReLU/Identity candidate steps.
+Six permutations per case, 270 processes, 90 three-build blocks,
+1890 measured trials per host. Seven trials and two warmups as before.
+A cold step includes initial trace allocation; epoch timing includes
+the first update and subsequent reuse, dataset batch construction
+and final validation. It does not isolate a warm single-step latency.
+Preserve raw timing, exact numerical fingerprints, all three matched
+ratios, RSS and whole-child CPU/fault/context-switch counters.
+Optional --phase-diagnostics with a DIFFERENT output directory
+runs the same matrix separately, with phase medians rather than
+uninstrumented speedup fields. Do not mix the two campaigns or
+change allocator tunables. No CI timing runs.

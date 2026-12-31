@@ -30,6 +30,8 @@ E7B_SHA = "79b0649920675a23ada7614e06485da954089bda"
 EARLIER_MODES = ("e6", "e7a", "e7b", "e7c1")
 MODES = ("e6", "e7")
 ISOLATION_MODES = ("e6", "e7c1", "e7c2")
+REUSE_SHA = "ff4c7ff0c7bbceaa57e47c8b9a6b449a588d1c81"
+REUSE_MODES = ("e6", "e7c2", "reuse")
 ACTIVATIONS = ("identity", "relu", "tanh", "sigmoid", "softplus")
 SAMPLES, WARMUPS, ROUNDS = 7, 2, 4
 EXPLICIT = ("infer_batch", "train_step", "train_epochs", "time_to_target")
@@ -110,6 +112,32 @@ def phase_cases():
             result.append(dict(original, id=name.removesuffix("-candidate") + "-" + path,
                                path=path, training_calls=calls,
                                workload_id=name.removesuffix("-candidate")))
+    return result
+
+
+def reuse_cases():
+    # A cold update is prepared with a new session on every trial.
+    # An epoch trial likewise starts cold, then performs 80 updates
+    # without resetting that session. Keep those distinct measurements.
+    result = []
+    for shape in ("quadrotor", "multidimensional", "cartpole"):
+        for operation in ("train_step", "train_epochs"):
+            for path in ("candidate", "e5"):
+                name = f"{shape}-b64-tanh-{operation}"
+                case = dict(id=name + "-" + path, shape=shape, batch=64,
+                            operation=operation, activation="tanh", path=path,
+                            workload_id=name, training_calls=1)
+                if operation == "train_epochs":
+                    case.update(epochs=5, dataset_size=1024, target_loss=0.0,
+                                training_calls=80)
+                result.append(case)
+    # Large compact trace and positive activation controls.
+    for shape, activation in (("stress", "tanh"), ("cartpole", "relu"),
+                              ("cartpole", "identity")):
+        name = f"{shape}-b64-{activation}-train_step"
+        result.append(dict(id=name + "-candidate", shape=shape, batch=64,
+                           operation="train_step", activation=activation,
+                           path="candidate", workload_id=name, training_calls=1))
     return result
 
 
@@ -411,6 +439,8 @@ def main():
     parser.add_argument("--e6-build-dir", type=Path, default=Path("../ann-e6/build-release"))
     parser.add_argument("--e7c1-build-dir", type=Path,
                         help="Enable focused three-build E6/E7c1/E7c2 isolation")
+    parser.add_argument("--e7c2-build-dir", type=Path,
+                        help="Enable E6/E7c2/reusable-trace comparison")
     parser.add_argument("--e7a-build-dir", type=Path,
                         help="With --e7b-build-dir, isolate the earlier E7 changes")
     parser.add_argument("--e7b-build-dir", type=Path,
@@ -437,19 +467,27 @@ def main():
             "DYLD_PRINT_LIBRARIES", "ARIADNE_ANN_PROFILE_WAIT")):
         parser.error("Unset external loader/profiling overrides before comparison")
     isolation = args.e7c1_build_dir is not None
+    reuse = args.e7c2_build_dir is not None
     instrumented = args.phase_diagnostics
     earlier = args.e7a_build_dir is not None or args.e7b_build_dir is not None
-    if instrumented and not isolation:
-        parser.error("--phase-diagnostics requires --e7c1-build-dir")
+    if reuse and (isolation or earlier):
+        parser.error("Reuse comparison is separate from historical isolation")
+    if instrumented and not (isolation or reuse):
+        parser.error("--phase-diagnostics requires --e7c1-build-dir or --e7c2-build-dir")
     if earlier and not (args.e7a_build_dir and args.e7b_build_dir and isolation and instrumented):
         parser.error("Earlier isolation requires both E7a/E7b builds, E7c1 and --phase-diagnostics")
-    if earlier:
+    if reuse and (any(key == "GLIBC_TUNABLES" or key.startswith(("MALLOC_", "Malloc"))
+                      for key in os.environ) or os.environ.get("LD_PROFILE")):
+        parser.error("Reuse qualification requires the default allocator environment")
+    observe_usage = earlier or reuse
+    if observe_usage:
         import resource
     if capture(["git", "status", "--porcelain", "--untracked-files=no"], root):
         raise RuntimeError("Tracked changes in the common harness checkout")
     harness_checkout = capture(["git", "rev-parse", "HEAD"], root)
-    modes = EARLIER_MODES if earlier else ISOLATION_MODES if isolation else MODES
-    rounds = ROUNDS if earlier else 6 if isolation else ROUNDS
+    modes = (REUSE_MODES if reuse else EARLIER_MODES if earlier else
+             ISOLATION_MODES if isolation else MODES)
+    rounds = ROUNDS if earlier else 6 if isolation or reuse else ROUNDS
     candidate_mode = modes[-1]
     builds = {"e6": inspect_build(args.e6_build_dir, expected_sha=E6_SHA)}
     if earlier:
@@ -457,16 +495,21 @@ def main():
         builds["e7b"] = inspect_build(args.e7b_build_dir, expected_sha=E7B_SHA)
     if isolation:
         builds["e7c1"] = inspect_build(args.e7c1_build_dir, expected_sha=E7C1_SHA)
+    if reuse:
+        builds["e7c2"] = inspect_build(args.e7c2_build_dir, expected_sha=E7_RUNTIME_SHA)
     if not earlier:
         builds[candidate_mode] = inspect_build(args.build_dir, root)
     old = builds["e6"]
     if (len({value["root"] for value in builds.values()}) != len(modes)
             or len({value["executable"] for value in builds.values()}) != len(modes)):
         raise RuntimeError("Separate worktree/build directories required")
-    if runtime_trees(root, "HEAD") != runtime_trees(root, E7_RUNTIME_SHA):
-        raise RuntimeError("E7 runtime or dependency source differs from E7c2")
+    if not earlier:
+        expected_runtime = REUSE_SHA if reuse else E7_RUNTIME_SHA
+        if runtime_trees(root, "HEAD") != runtime_trees(root, expected_runtime):
+            raise RuntimeError(f"Current runtime/dependency trees differ from {expected_runtime}")
     pinned = {"e6": E6_SHA, "e7a": E7A_SHA, "e7b": E7B_SHA,
-              "e7c1": E7C1_SHA, "e7c2": E7_RUNTIME_SHA, "e7": E7_RUNTIME_SHA}
+              "e7c1": E7C1_SHA, "e7c2": E7_RUNTIME_SHA, "e7": E7_RUNTIME_SHA,
+              "reuse": REUSE_SHA}
     for mode, build in builds.items():
         if runtime_trees(Path(build["root"]), "HEAD") != runtime_trees(root, pinned[mode]):
             raise RuntimeError(f"{mode} runtime or dependency source differs from pinned revision")
@@ -490,10 +533,13 @@ def main():
         if len(entries) != 1 or Path(entries[0]).resolve() != hook.resolve():
             raise RuntimeError("Both builds must use the same common CMake hook")
     output = args.output.resolve()
-    workload = phase_cases() if instrumented else (isolation_cases() if isolation else cases())
+    workload = (reuse_cases() if reuse else phase_cases() if instrumented else
+                isolation_cases() if isolation else cases())
     schedule = campaign_schedule(workload, modes, rounds)
     identity = {
-        "campaign": ("E7d5-earlier-change-isolation" if earlier else
+        "campaign": ("E7d7-reusable-trace-phases" if reuse and instrumented else
+                     "E7d7-reusable-trace-matched" if reuse else
+                     "E7d5-earlier-change-isolation" if earlier else
                      "E7d4-training-phase-isolation" if instrumented else
                      "E7d3-focused-epilogue-isolation" if isolation else
                      "E7d-matched-FP64-engine"), "instrumented": instrumented,
@@ -513,12 +559,13 @@ def main():
         "cases": workload, "modes": modes, "loader_before": {}, "loader_after": {},
         "runs": [], "paired": [], "campaign_complete": False,
     }
-    if earlier:
+    if observe_usage:
         identity["allocator_environment"] = {
             key: value for key, value in os.environ.items()
             if key == "GLIBC_TUNABLES" or key.startswith(("MALLOC_", "Malloc"))
         }
         identity["child_usage_scope"] = "whole child lifetime; CPU seconds and event counts"
+    if earlier:
         identity["code_evidence"] = {}
         identity["training_objects_before"] = (
             {mode: digest(training_object(build)) for mode, build in builds.items()}
@@ -561,9 +608,9 @@ def main():
         stderr_path = output / (name + ".stderr.txt")
         try:
             with csv_path.open("w") as stdout, stderr_path.open("w") as stderr:
-                before = resource.getrusage(resource.RUSAGE_CHILDREN) if earlier else None
+                before = resource.getrusage(resource.RUSAGE_CHILDREN) if observe_usage else None
                 run = subprocess.run(command, cwd=build["root"], stdout=stdout, stderr=stderr)
-                if earlier:
+                if observe_usage:
                     record["child_usage"] = child_usage_delta(
                         before, resource.getrusage(resource.RUSAGE_CHILDREN))
             record["returncode"] = run.returncode
@@ -625,6 +672,10 @@ def main():
                         for phase in phase_keys}
                     for before, after in contrasts
                 }
+            elif reuse:
+                for before, after in itertools.combinations(modes, 2):
+                    paired[f"speedup_{before}_over_{after}"] = (
+                        results[before]["median_ns"] / results[after]["median_ns"])
             else:
                 paired["speedup_e6_over_e7"] = baseline["median_ns"] / candidate["median_ns"]
                 if isolation:
