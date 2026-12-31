@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7a/b forward and reverse activation dispatch implemented; functional and matched local qualification pending; fusion follows |
+| E7 | Operator fusion and activation optimization | E7a/b forward and reverse dispatch implemented and E7b CI green; E7c1 activation-aware compact traces implemented, CI and matched local qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5451,3 +5451,55 @@ be preserved. Then E7d compare source-pinned matched Release builds
 with the E6 baseline on current ARM64 and x86-64 hosts, including
 activation-sensitive cases and unchanged controls. No performance
 execution in CI; preserve the FP32-before-Metal and E8-E12 gates.
+
+### E7c1 activation-aware trace storage and in-place activation (2026-12-31)
+
+Parent `79b0649920675a23ada7614e06485da954089bda`: 18/18 CI checks successful at
+preparation; no reported failure. Review the intermediates required
+by the existing reverse-mode formulas. The E6/E7b trace allocated
+two binary64 elements per output neuron (activation and affine
+preactivation), regardless of the activation kind. Identity needs
+neither value for its local derivative; Tanh and Sigmoid use the
+rounded activation; ReLU tests strict positivity, which is exactly
+preserved by its activation for finite checked affine inputs.
+Only Softplus needs its original affine value to evaluate the
+existing stable sigmoid derivative.
+
+Introduce one private activation-aware ForwardTraceBatch layout,
+shared by all existing trace consumers. Store the activated row
+for every layer, and a distinct affine row only for Softplus.
+Write checked affine results directly into the activation destination
+for the other four kinds, then activate in place. Identity now
+avoids even the traced copy. Both sample-major and layer-batch
+producers use the same compact trace; no separate hidden activation
+batch, recalculation of affine values or inverse of a rounded
+activation is used. Softplus retains both rows and uses the original
+preactivation in reverse. Keep the same ordered affine FMA,
+finiteness checks, scalar formulas, checked reverse products,
+gradient reduction, training rollback and E6 dispatch envelope.
+The new header is private, not a public layout or checkpoint change.
+
+Logical trace values per sample change from 2*sum(layer outputs)
+to sum(layer outputs)+sum(Softplus layer outputs). For the existing
+all-Tanh-hidden/Identity-output benchmark networks this is exactly
+half the logical trace values: multidimensional B64 changes from
+776 KiB to 388 KiB; Cartpole B64 changes from 129 KiB to 64.5 KiB.
+These counts exclude offsets, vector capacity, other scratch,
+gradients, model parameters and allocator overhead. The compact
+metadata stores two offsets per layer instead of one. No measured
+RSS or latency gain is claimed.
+
+Add a direct private-layout regression with mixed widths, two
+Softplus layers, three sample rows, alias/disjoint checks, exact
+stride, independent row values and checked size overflow. Preserve
+the E7b independent bitwise derivative oracle (including extreme
+Softplus and ReLU inputs), mixed-activation training path
+equivalence, overflow and atomic rollback tests.
+
+This is storage fusion and elimination of redundant intermediate
+traffic, not reassociation or fused floating-point evaluation.
+Next assess a bounded affine/activation epilogue fusion (especially
+PackedPair panels), retaining E6 ordered checked arithmetic and
+no speculative numerical approximation. Qualify E7c1 and measure
+E7 against the source-pinned E6 baseline on current ARM64/x86-64.
+Keep E8-E12 and FP32-before-Metal gates, no performance execution in CI.

@@ -41,6 +41,7 @@
 #include "../src/dense_kernels.hpp"
 #include "../src/packed_affine.hpp"
 #include "../src/batch_forward.hpp"
+#include "../src/forward_trace.hpp"
 
 using namespace Ariadne;
 
@@ -925,6 +926,59 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
     }
 
 
+
+    void test_activation_aware_trace_layout() {
+        namespace Detail = Ariadne::NeuralCpu::Detail;
+        const NeuralNetwork network(3u, {{5u, NeuralActivation::Tanh},
+                                         {2u, NeuralActivation::Softplus},
+                                         {4u, NeuralActivation::Relu},
+                                         {1u, NeuralActivation::Sigmoid},
+                                         {3u, NeuralActivation::Softplus},
+                                         {2u, NeuralActivation::Identity}});
+        Detail::ForwardTraceBatch trace(network, 3u);
+        // 17 activation elements and 5 retained Softplus preactivations.
+        constexpr std::size_t stride = 22u;
+        for (std::size_t n = 0; n < 3u; ++n) {
+            auto row = trace.sample(n);
+            ARIADNE_TESTING_EXPECT_EQUAL(row.size(), stride);
+            std::size_t offset = 0u;
+            for (std::size_t i = 0; i < network.layers().size(); ++i) {
+                const auto& layer = network.layers()[i];
+                const auto act = trace.activation(row, i, layer.outputs);
+                const auto pre = trace.preactivation(row, i, layer.outputs);
+                const auto affine = trace.affine_destination(row, i, layer.outputs);
+                ARIADNE_TESTING_PROVE(act.data() == row.data() + offset);
+                ARIADNE_TESTING_EXPECT_EQUAL(act.size(), layer.outputs);
+                offset += layer.outputs;
+                if (layer.activation == NeuralActivation::Softplus) {
+                    ARIADNE_TESTING_EXPECT_EQUAL(pre.size(), layer.outputs);
+                    ARIADNE_TESTING_PROVE(pre.data() == row.data() + offset);
+                    ARIADNE_TESTING_PROVE(affine.data() == pre.data());
+                    offset += layer.outputs;
+                    std::fill(pre.begin(), pre.end(), -static_cast<double>(n + 1u));
+                } else {
+                    ARIADNE_TESTING_PROVE(pre.empty());
+                    ARIADNE_TESTING_PROVE(affine.data() == act.data());
+                }
+                std::fill(act.begin(), act.end(), static_cast<double>(n + 1u));
+            }
+            ARIADNE_TESTING_EXPECT_EQUAL(offset, stride);
+        }
+        const auto& readonly = trace;
+        for (std::size_t n = 0; n < 3u; ++n) {
+            const auto row = readonly.sample(n);
+            for (std::size_t i = 0; i < network.layers().size(); ++i) {
+                const auto& layer = network.layers()[i];
+                for (double value: readonly.activation(row, i, layer.outputs))
+                    ARIADNE_TESTING_EXPECT_EQUAL(value, static_cast<double>(n + 1u));
+                for (double value: readonly.preactivation(row, i, layer.outputs))
+                    ARIADNE_TESTING_EXPECT_EQUAL(value, -static_cast<double>(n + 1u));
+            }
+        }
+        ARIADNE_TESTING_EXPECT_THROWS(std::length_error,
+            Detail::ForwardTraceBatch(network, std::numeric_limits<std::size_t>::max()));
+    }
+
     void test_activation_row_scalar_contract() {
         namespace Batch = Ariadne::NeuralCpu::Detail;
         const double tiny = std::numeric_limits<double>::denorm_min();
@@ -1114,6 +1168,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_smooth_multilayer_finite_difference);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_activation_aware_trace_layout);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_activation_row_scalar_contract);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_relu_kink_and_stable_derivatives);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_invalid_shapes_and_nonfinite_gradients);

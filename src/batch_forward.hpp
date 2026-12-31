@@ -68,8 +68,9 @@ class ForwardPanelScratch {
  *  callable, selected once for the layer, rather than a scalar callback.
  *
  *  InputAt, AffineAt and OutputAt return spans for a given sample.
- *  AffineAt may designate the same row as OutputAt (untraced), or a
- *  separate preactivation row (traced). All other writable rows are
+ *  AffineAt may designate the same row as OutputAt (untraced or
+ *  compact traced), or a separate retained preactivation row.
+ *  All other writable rows are
  *  disjoint from one another and the read-only input/parameter spans.
  *  The caller owns all rows and discards results on failure.
  *  The path and panel limit are explicit experimental choices; this

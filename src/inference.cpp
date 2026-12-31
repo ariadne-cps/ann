@@ -30,6 +30,7 @@
 #include "dense_kernels.hpp"
 #include "batch_forward.hpp"
 #include "training_forward.hpp"
+#include "forward_trace.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -94,23 +95,23 @@ ActivationRow select_activation_row(NeuralActivation activation) {
 
 /** @brief Scalar local derivative selected at layer granularity by reverse_trace.
  *  Preserve the existing formulas and the computational ReLU derivative
- *  at zero. The checked multiplication by the upstream adjoint remains
+ *  at zero. The argument is the activated value, except for Softplus,
+ *  which receives its original preactivation. The checked upstream product remains
  *  a separate operation in the reverse sweep.
  */
 template<NeuralActivation Activation>
-double activation_derivative([[maybe_unused]] double preactivation,
-                             [[maybe_unused]] double activated) {
+double activation_derivative([[maybe_unused]] double value) {
     if constexpr (Activation == NeuralActivation::Identity)
         return 1.0;
     else if constexpr (Activation == NeuralActivation::Relu)
-        return preactivation > 0.0 ? 1.0 : 0.0;
+        return value > 0.0 ? 1.0 : 0.0;
     else if constexpr (Activation == NeuralActivation::Tanh)
-        return 1.0 - activated * activated;
+        return 1.0 - value * value;
     else if constexpr (Activation == NeuralActivation::Sigmoid)
-        return activated * (1.0 - activated);
+        return value * (1.0 - value);
     else {
         static_assert(Activation == NeuralActivation::Softplus);
-        return sigmoid(preactivation);
+        return sigmoid(value);
     }
 }
 
@@ -142,55 +143,7 @@ void validate_reduction(NeuralGradientReduction reduction) {
     }
 }
 
-/** @brief Contiguous, sample-major storage for dense forward intermediates.
- *
- *  Each layer occupies adjacent activation and preactivation slices. The
- *  layout is computed once for the operation, not once per sample. The
- *  original input remains owned by the caller and is not copied into the
- *  trace. A one-row instance can be overwritten for standalone batch VJP.
- */
-class ForwardTraceBatch {
-  public:
-    ForwardTraceBatch(const NeuralNetwork& network, std::size_t samples) {
-        const auto limit = values_.max_size();
-        offsets_.reserve(network.layers().size());
-        for (const auto& layer: network.layers()) {
-            offsets_.push_back(stride_);
-            if (layer.outputs > (limit - stride_) / 2u)
-                throw std::length_error("Neural forward trace size overflow");
-            stride_ += 2u * layer.outputs;
-        }
-        // A validated network has at least one layer with positive width.
-        if (samples > limit / stride_)
-            throw std::length_error("Neural forward trace batch size overflow");
-        values_.resize(samples * stride_);
-    }
-
-    std::span<double> sample(std::size_t n) {
-        return std::span<double>(values_).subspan(n * stride_, stride_);
-    }
-
-    std::span<const double> sample(std::size_t n) const {
-        return std::span<const double>(values_).subspan(n * stride_, stride_);
-    }
-
-    template<class T>
-    std::span<T> activation(std::span<T> row, std::size_t index,
-                            std::size_t width) const {
-        return row.subspan(offsets_[index], width);
-    }
-
-    template<class T>
-    std::span<T> preactivation(std::span<T> row, std::size_t index,
-                               std::size_t width) const {
-        return row.subspan(offsets_[index] + width, width);
-    }
-
-  private:
-    std::vector<std::size_t> offsets_;
-    std::size_t stride_ = 0;
-    std::vector<double> values_;
-};
+using Detail::ForwardTraceBatch;
 
 /** @brief Shared dense forward layer, with optional preactivation storage.
  *  Dense-layer specialization of the primal/adjoint two-phase scheme
@@ -205,9 +158,8 @@ void forward_layer(const std::vector<double>& parameters,
     const auto layer_weights = values.subspan(
         layer.weights_offset, layer.outputs * layer.inputs);
     const auto layer_biases = values.subspan(layer.biases_offset, layer.outputs);
-    // When no trace is requested, write affine results directly into next
-    // and activate them in place. Traced forward keeps preactivations in
-    // their dedicated trace slice.
+    // Write directly into next unless the reverse formula needs the
+    // original affine values. Only then keep a distinct trace slice.
     const auto affine_output = preactivation.empty() ? next : preactivation;
     DenseKernel::affine_rows_native(layer_weights, current, layer_biases, affine_output);
     select_activation_row(layer.activation)(affine_output, next);
@@ -313,7 +265,6 @@ void reverse_trace(
         // Dispatch once for this layer, outside the output-neuron loop.
         const auto reverse_kernel = DenseKernel::select_reverse_row<Accumulate>(layer.inputs);
         const auto activated = layout.activation(row, index, layer.outputs);
-        const auto preactivated = layout.preactivation(row, index, layer.outputs);
         const auto layer_input = index == 0
                                    ? std::span<const double>(input)
                                    : layout.activation(row, index - 1u, layer.inputs);
@@ -321,9 +272,14 @@ void reverse_trace(
         // loop body is instantiated for each activation, retaining the
         // selected checked row kernel and increasing output order.
         const auto reverse_layer = [&]<NeuralActivation Activation>() {
+            const auto derivative_values = [&] {
+                if constexpr (Activation == NeuralActivation::Softplus)
+                    return layout.preactivation(row, index, layer.outputs);
+                else
+                    return activated;
+            }();
             for (std::size_t o = 0; o < layer.outputs; ++o) {
-                const double local = activation_derivative<Activation>(
-                    preactivated[o], activated[o]);
+                const double local = activation_derivative<Activation>(derivative_values[o]);
                 const double delta = DenseKernel::finite_product(upstream[o], local);
                 DenseKernel::write_gradient<Accumulate>(
                     parameter_gradient[layer.biases_offset + o], delta);
@@ -597,7 +553,7 @@ void forward_traced_batch(const NeuralParameterSnapshot& snapshot,
             return traces.activation(traces.sample(n), index - 1u, layer.inputs);
         };
         const auto affine_at = [&](std::size_t n) {
-            return traces.preactivation(traces.sample(n), index, layer.outputs);
+            return traces.affine_destination(traces.sample(n), index, layer.outputs);
         };
         const auto output_at = [&](std::size_t n) {
             return traces.activation(traces.sample(n), index, layer.outputs);
