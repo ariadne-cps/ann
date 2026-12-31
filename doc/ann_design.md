@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d matched M3 and Xeon evidence complete, 376/376 paired final-trial fingerprints match; 41/47 and 43/47 case medians favor E7, respectively; targeted wide Tanh regression isolation pending |
+| E7 | Operator fusion and activation optimization | E7d matched M3 and Xeon evidence complete; E7d3a focused three-build isolation collector implemented; local isolation and performance gate pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -5821,3 +5821,46 @@ If necessary, isolate earlier E7 changes or use the existing
 phase instrumentation in a separate diagnostic comparison.
 Do not identify panel epilogues as the cause until measured.
 No runtime change in this evidence update.
+
+### E7d3a focused three-build isolation collector (2026-12-31)
+
+Parent `bfbad2d157453822ad03250c29cfbe13338b7a23`: 17/18 CI checks successful at
+preparation; no reported failure. Extend the existing E7 collector,
+rather than duplicating its verification or changing the common
+harness. An explicit --e7c1-build-dir selects the focused protocol.
+E6 remains pinned to d1efd040864f9e58244a7da7ee3555ff975cd117,
+E7c1 to 8ef1d68215d64935547817a241636e9b6c22302a, and current
+runtime trees must match E7c2 268a79da37e1b4a8f55961b03e0ba511098ebc8c.
+All three builds must have distinct worktrees, executables and
+loaded ANN library paths; match dependency pins, compiler,
+configuration, normalized engine compile commands and common hook.
+Retain existing before/after loader checks, artifact hashes and
+numerical equivalence gates for every arm. No change to numerical
+code, harness source, workload construction or timing mechanism.
+
+15 unchanged cases from the original campaign: Quadrotor B64
+Tanh infer/step, Multidimensional B64 Tanh infer/step/five epochs,
+Stress B64 Tanh infer/step, Cartpole B64 Tanh five epochs,
+Cartpole B64 Identity and ReLU infer/step, Cartpole B64 Softplus
+step, Pendulum B16 Softplus step and Pendulum B1 Tanh single
+inference. Six rounds with each of the six permutations of E6,
+E7c1 and E7c2 exactly once for each case, cyclically offset by
+case; three forward and three reverse case traversals. Validate
+permutation and case-position balance before launch and exact
+executed schedule at completion. 270 measured processes,
+90 three-arm blocks, 1890 raw trials per host (seven measured
+trials and two warmups per process). Compute three ratios within
+each matched block only after matching numerical fingerprints:
+E6/E7c1, E7c1/E7c2 and E6/E7c2. Retain all raw observations,
+fingerprints, validation, RSS, metadata and partial failures.
+Full two-build campaign remains available with its original
+47 cases, four rounds and launch order.
+
+Reuse the existing E6 and E7c2 builds on each host and configure
+only the new E7c1 build with the same generator (Ninja on M3,
+Unix Makefiles on Xeon) and common harness. README gives commands.
+No performance execution in CI. The focused collector and its
+new historical build have not been executed on the maintainer
+hosts at this increment. E7 performance gate remains open;
+do not infer the cause or proceed to E8 before analyzing the
+three-build measurements. E8-E12 and FP32-before-Metal unchanged.

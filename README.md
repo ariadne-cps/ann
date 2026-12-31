@@ -744,3 +744,47 @@ and epoch records, rejecting mismatches instead of calculating
 a speedup for them. The digest covers the final verified trial;
 existing per-trial oracles remain in force. Peak RSS is not
 allocator accounting. All data are host-local; no CI timing runs.
+
+
+### E7d3 focused three-build epilogue isolation
+
+After the full E7d comparison, reuse the existing E6 and current
+E7c2 builds and add only the E7c1 historical runtime. The current
+checkout can include benchmark/documentation commits, but its runtime
+trees must still match E7c2. Use the same common harness and exact
+generator/compiler/settings as in the full campaign. From the ANN root:
+
+    git pull --ff-only origin main
+    git worktree add --detach ../ann-e7c1 8ef1d68215d64935547817a241636e9b6c22302a
+    hook="$PWD/benchmarks/e7_common_harness.cmake"
+
+On macOS M3 (existing E6 build-release-ninja, E7 build-release):
+
+    cmake -S ../ann-e7c1 -B ../ann-e7c1/build-release -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_PROJECT_AriadneAnn_INCLUDE="$hook"
+    cmake --build ../ann-e7c1/build-release --parallel --target benchmark_engine
+    python3 benchmarks/run_engine_e7.py --build-dir build-release --e6-build-dir ../ann-e6/build-release-ninja --e7c1-build-dir ../ann-e7c1/build-release --output ../ann-e7-isolation-m3
+    tar -czf ../ann-e7-isolation-m3.tar.gz -C .. ann-e7-isolation-m3
+
+On Xeon (existing E6 and E7 build-release):
+
+    cmake -S ../ann-e7c1 -B ../ann-e7c1/build-release -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_PROJECT_AriadneAnn_INCLUDE="$hook"
+    cmake --build ../ann-e7c1/build-release --parallel --target benchmark_engine
+    python3 benchmarks/run_engine_e7.py --build-dir build-release --e6-build-dir ../ann-e6/build-release --e7c1-build-dir ../ann-e7c1/build-release --output ../ann-e7-isolation-xeon
+    tar -czf ../ann-e7-isolation-xeon.tar.gz -C .. ann-e7-isolation-xeon
+
+If ann-e7c1 exists, verify its exact checkout instead of recreating it.
+The existing builds may be reused because this increment changes only
+the collector and documentation, not the harness or numerical sources.
+If their compiler/configuration or identities changed, resolve those
+differences before measuring. Do not remove the previous archives.
+
+The focused campaign is selected by --e7c1-build-dir; without it the
+original full two-build protocol is retained. It selects 15 existing
+cases, six permutations of the three launch orders per case,
+270 measured processes, 90 matched three-build blocks and 1890
+raw trials per host. Seven trials and two warmups per process, as
+before. Each block contains E6/E7c1, E7c1/E7c2 and E6/E7c2 ratios;
+the legacy speedup_e6_over_e7 field in isolation denotes E6/E7c2.
+The same numerical fingerprints must match across all three builds
+and rounds. The existing loader probes and build/configuration gates
+apply to all three. No phase instrumentation or CI timing.

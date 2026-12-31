@@ -3,6 +3,7 @@
 
 import argparse
 import csv
+import itertools
 import json
 import math
 import os
@@ -21,7 +22,9 @@ from run_packed_affine import energy, hardware, timestamp
 
 E6_SHA = "d1efd040864f9e58244a7da7ee3555ff975cd117"
 E7_RUNTIME_SHA = "268a79da37e1b4a8f55961b03e0ba511098ebc8c"
+E7C1_SHA = "8ef1d68215d64935547817a241636e9b6c22302a"
 MODES = ("e6", "e7")
+ISOLATION_MODES = ("e6", "e7c1", "e7c2")
 ACTIVATIONS = ("identity", "relu", "tanh", "sigmoid", "softplus")
 SAMPLES, WARMUPS, ROUNDS = 7, 2, 4
 EXPLICIT = ("infer_batch", "train_step", "train_epochs", "time_to_target")
@@ -59,6 +62,59 @@ def cases():
     if len({c["id"] for c in result}) != len(result):
         raise RuntimeError("Duplicate case")
     return result
+
+
+def isolation_cases():
+    # Select from the previously qualified workload matrix, unchanged.
+    requested = (
+        "quadrotor-b64-tanh-train_step-candidate",
+        "multidimensional-b64-tanh-train_epochs-candidate",
+        "quadrotor-b64-tanh-infer_batch-candidate",
+        "multidimensional-b64-tanh-infer_batch-candidate",
+        "multidimensional-b64-tanh-train_step-candidate",
+        "stress-b64-tanh-infer_batch-candidate",
+        "stress-b64-tanh-train_step-candidate",
+        "cartpole-b64-tanh-train_epochs-candidate",
+        "cartpole-b64-relu-infer_batch-candidate",
+        "cartpole-b64-relu-train_step-candidate",
+        "cartpole-b64-identity-infer_batch-candidate",
+        "cartpole-b64-identity-train_step-candidate",
+        "cartpole-b64-softplus-train_step-candidate",
+        "pendulum-b16-softplus-train_step-candidate",
+        "pendulum-b1-tanh-infer_single",
+    )
+    by_id = {case["id"]: case for case in cases()}
+    return [by_id[name] for name in requested]
+
+
+def campaign_schedule(workload, modes, rounds):
+    isolation = len(modes) == 3
+    permutations = list(itertools.permutations(modes))
+    if rounds != (len(permutations) if isolation else 4):
+        raise RuntimeError("Unexpected campaign round count")
+    schedule = []
+    for round_index in range(1, rounds + 1):
+        forward = round_index in ((1, 4, 5) if isolation else (1, 4))
+        traversal = workload if forward else list(reversed(workload))
+        for case_position, case in enumerate(traversal):
+            original = workload.index(case)
+            if isolation:
+                order = permutations[(round_index - 1 + original) % len(permutations)]
+            else:
+                order = modes if (round_index + original) % 2 else tuple(reversed(modes))
+            schedule.append((round_index, case_position, case, order))
+    # Verify both position and full-order balance before launching children.
+    for case in workload:
+        blocks = [block for block in schedule if block[2]["id"] == case["id"]]
+        expected_orders = permutations if isolation else permutations * 2
+        if sorted(block[3] for block in blocks) != sorted(expected_orders):
+            raise RuntimeError(f"Unbalanced permutations: {case['id']}")
+        positions = [block[1] for block in blocks]
+        original = workload.index(case)
+        expected_positions = [original, len(workload) - 1 - original] * (rounds // 2)
+        if sorted(positions) != sorted(expected_positions):
+            raise RuntimeError(f"Unbalanced case traversal: {case['id']}")
+    return schedule
 
 
 def pins(identity):
@@ -100,13 +156,13 @@ def normalized_commands(identity, harness):
     return result
 
 
-def require_equal_mapping(label, old, new):
+def require_equal_mapping(label, old, new, new_label="E7"):
     # Report the exact differences without relaxing the matched-build gate.
     differences = [
-        f"  {key}: E6={old[key]!r}; E7={new[key]!r}"
+        f"  {key}: E6={old[key]!r}; {new_label}={new[key]!r}"
         if key in old and key in new else
-        f"  {key}: E6={old[key]!r}; E7=<absent>" if key in old else
-        f"  {key}: E6=<absent>; E7={new[key]!r}"
+        f"  {key}: E6={old[key]!r}; {new_label}=<absent>" if key in old else
+        f"  {key}: E6=<absent>; {new_label}={new[key]!r}"
         for key in sorted(old.keys() | new.keys())
         if key not in old or key not in new or old[key] != new[key]
     ]
@@ -223,6 +279,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=Path("build-release"))
     parser.add_argument("--e6-build-dir", type=Path, default=Path("../ann-e6/build-release"))
+    parser.add_argument("--e7c1-build-dir", type=Path,
+                        help="Enable focused three-build E6/E7c1/E7c2 isolation")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--conditions", default="")
     args = parser.parse_args()
@@ -242,24 +300,35 @@ def main():
             "DYLD_FRAMEWORK_PATH", "DYLD_FALLBACK_FRAMEWORK_PATH",
             "DYLD_PRINT_LIBRARIES", "ARIADNE_ANN_PROFILE_WAIT")):
         parser.error("Unset external loader/profiling overrides before comparison")
-    builds = {"e6": inspect_build(args.e6_build_dir, expected_sha=E6_SHA),
-              "e7": inspect_build(args.build_dir, root)}
-    old, new = builds["e6"], builds["e7"]
-    if old["root"] == new["root"] or old["executable"] == new["executable"]:
+    isolation = args.e7c1_build_dir is not None
+    modes = ISOLATION_MODES if isolation else MODES
+    rounds = 6 if isolation else ROUNDS
+    candidate_mode = modes[-1]
+    builds = {"e6": inspect_build(args.e6_build_dir, expected_sha=E6_SHA)}
+    if isolation:
+        builds["e7c1"] = inspect_build(args.e7c1_build_dir, expected_sha=E7C1_SHA)
+    builds[candidate_mode] = inspect_build(args.build_dir, root)
+    old = builds["e6"]
+    if (len({value["root"] for value in builds.values()}) != len(modes)
+            or len({value["executable"] for value in builds.values()}) != len(modes)):
         raise RuntimeError("Separate worktree/build directories required")
     if runtime_trees(root, "HEAD") != runtime_trees(root, E7_RUNTIME_SHA):
         raise RuntimeError("E7 runtime or dependency source differs from E7c2")
-    if pins(old) != pins(new):
-        raise RuntimeError("Dependency pins differ between builds")
-    for key in ("compiler", "compiler_version", "cmake_version"):
-        if old[key] != new[key]:
-            raise RuntimeError(
-                f"Build configuration differs: {key}: E6={old[key]!r}; E7={new[key]!r}")
-    require_equal_mapping("CMake configuration", old["cmake_configuration"],
-                          new["cmake_configuration"])
-    require_equal_mapping("Normalized engine compile commands",
-                          normalized_commands(old, harness),
-                          normalized_commands(new, harness))
+    if isolation and runtime_trees(Path(builds["e7c1"]["root"]), "HEAD") != runtime_trees(root, E7C1_SHA):
+        raise RuntimeError("E7c1 runtime or dependency source differs from pinned revision")
+    for mode in modes[1:]:
+        new = builds[mode]
+        if pins(old) != pins(new):
+            raise RuntimeError(f"Dependency pins differ: E6 vs {mode}")
+        for key in ("compiler", "compiler_version", "cmake_version"):
+            if old[key] != new[key]:
+                raise RuntimeError(
+                    f"Build configuration differs: {key}: E6={old[key]!r}; {mode}={new[key]!r}")
+        require_equal_mapping(f"CMake configuration (E6 vs {mode})",
+                              old["cmake_configuration"], new["cmake_configuration"], mode)
+        require_equal_mapping(f"Normalized engine compile commands (E6 vs {mode})",
+                              normalized_commands(old, harness),
+                              normalized_commands(new, harness), mode)
     for identity in builds.values():
         cache = Path(identity["executable"]).parents[1] / "CMakeCache.txt"
         entries = [line.split("=", 1)[1] for line in cache.read_text().splitlines()
@@ -267,12 +336,14 @@ def main():
         if len(entries) != 1 or Path(entries[0]).resolve() != hook.resolve():
             raise RuntimeError("Both builds must use the same common CMake hook")
     output = args.output.resolve()
-    workload = cases()
+    workload = isolation_cases() if isolation else cases()
+    schedule = campaign_schedule(workload, modes, rounds)
     identity = {
-        "campaign": "E7d-matched-FP64-engine", "instrumented": False,
+        "campaign": ("E7d3-focused-epilogue-isolation" if isolation else
+                     "E7d-matched-FP64-engine"), "instrumented": False,
         "started_utc": timestamp(), "builds": builds,
-        "runtime_trees": {"e6": runtime_trees(Path(old["root"]), "HEAD"),
-                          "e7": runtime_trees(root, "HEAD")},
+        "runtime_trees": {mode: runtime_trees(Path(build["root"]), "HEAD")
+                          for mode, build in builds.items()},
         "harness_sha256": digest(harness), "hook_sha256": digest(hook),
         "collector_sha256": digest(Path(__file__)),
         "helper_sha256": {name: digest(Path(__file__).with_name(name)) for name in
@@ -280,8 +351,8 @@ def main():
                            "run_engine_dispatch.py", "run_packed_affine.py")},
         "hardware": host, "system": platform.system(), "release": platform.release(),
         "machine": machine, "conditions": args.conditions, "energy_before": energy(root),
-        "rounds": ROUNDS, "samples": SAMPLES, "warmups": WARMUPS,
-        "cases": workload, "modes": MODES, "loader_before": {}, "loader_after": {},
+        "rounds": rounds, "samples": SAMPLES, "warmups": WARMUPS,
+        "cases": workload, "modes": modes, "loader_before": {}, "loader_after": {},
         "runs": [], "paired": [], "campaign_complete": False,
     }
     output.mkdir(parents=True, exist_ok=False)
@@ -293,9 +364,10 @@ def main():
         temporary.replace(manifest)
 
     def verify_pair(results):
-        for key in ("workload_sha256", "result_sha256", "dataset_sha256", "validation"):
-            if results["e6"].get(key) != results["e7"].get(key):
-                raise RuntimeError(f"E6/E7 numerical mismatch: {key}")
+        for mode in modes[1:]:
+            for key in ("workload_sha256", "result_sha256", "dataset_sha256", "validation"):
+                if results["e6"].get(key) != results[mode].get(key):
+                    raise RuntimeError(f"E6/{mode} numerical mismatch: {key}")
 
     def run_one(round_index, case, mode, position, case_position):
         build = builds[mode]
@@ -338,42 +410,44 @@ def main():
 
     save()
     try:
-        for mode in MODES:
+        for mode in modes:
             identity["loader_before"][mode] = loader_probe(builds[mode], output, mode + "-before")
             save()
         verify_pair(identity["loader_before"])
-        if identity["loader_before"]["e6"]["library"] == identity["loader_before"]["e7"]["library"]:
-            raise RuntimeError("Both probes loaded the same ANN library path")
+        if len({probe["library"] for probe in identity["loader_before"].values()}) != len(modes):
+            raise RuntimeError("Probes did not load distinct ANN library paths")
         fingerprints = {}
-        for round_index in range(1, ROUNDS + 1):
-            traversal = workload if round_index in (1, 4) else list(reversed(workload))
-            for case_position, case in enumerate(traversal):
-                # Each case sees both launch orders twice, with balanced
-                # early/late case positions. No concurrent children.
-                original = workload.index(case)
-                order = MODES if (round_index + original) % 2 else tuple(reversed(MODES))
-                results = {mode: run_one(round_index, case, mode, position, case_position)
-                           for position, mode in enumerate(order)}
-                verify_pair(results)
-                baseline, candidate = results["e6"], results["e7"]
-                signature = tuple(baseline.get(key) for key in
-                                  ("workload_sha256", "result_sha256", "dataset_sha256", "validation"))
-                if fingerprints.setdefault(case["id"], signature) != signature:
-                    raise RuntimeError(f"Numerical result changed between rounds: {case['id']}")
-                identity["paired"].append({
-                    "round": round_index, "case": case["id"],
-                    "speedup_e6_over_e7": baseline["median_ns"] / candidate["median_ns"],
-                    "median_ns": {mode: value["median_ns"] for mode, value in results.items()},
-                    "peak_rss_bytes": {mode: value["peak_rss_bytes"] for mode, value in results.items()},
-                    "result_sha256": baseline["result_sha256"],
-                })
-                save()
-        for case in workload:
-            for mode in MODES:
-                records = [r for r in identity["runs"] if r["case"] == case["id"] and r["mode"] == mode]
-                if sorted(r["order_index"] for r in records) != [0, 0, 1, 1]:
-                    raise RuntimeError("Unbalanced launch order")
-        for mode in MODES:
+        for round_index, case_position, case, order in schedule:
+            results = {mode: run_one(round_index, case, mode, position, case_position)
+                       for position, mode in enumerate(order)}
+            verify_pair(results)
+            baseline, candidate = results["e6"], results[candidate_mode]
+            signature = tuple(baseline.get(key) for key in
+                              ("workload_sha256", "result_sha256", "dataset_sha256", "validation"))
+            if fingerprints.setdefault(case["id"], signature) != signature:
+                raise RuntimeError(f"Numerical result changed between rounds: {case['id']}")
+            paired = {
+                "round": round_index, "case": case["id"],
+                "speedup_e6_over_e7": baseline["median_ns"] / candidate["median_ns"],
+                "median_ns": {mode: value["median_ns"] for mode, value in results.items()},
+                "peak_rss_bytes": {mode: value["peak_rss_bytes"] for mode, value in results.items()},
+                "result_sha256": baseline["result_sha256"],
+            }
+            if isolation:
+                paired["speedup_e6_over_e7c1"] = baseline["median_ns"] / results["e7c1"]["median_ns"]
+                paired["speedup_e7c1_over_e7c2"] = results["e7c1"]["median_ns"] / candidate["median_ns"]
+                paired["speedup_e6_over_e7c2"] = paired["speedup_e6_over_e7"]
+            identity["paired"].append(paired)
+            save()
+        actual_schedule = [(record["round"], record["case_order_index"], record["case"],
+                            record["mode"], record["order_index"])
+                           for record in identity["runs"]]
+        expected_schedule = [(round_index, case_position, case["id"], mode, position)
+                             for round_index, case_position, case, order in schedule
+                             for position, mode in enumerate(order)]
+        if actual_schedule != expected_schedule:
+            raise RuntimeError("Executed schedule differs from balanced plan")
+        for mode in modes:
             identity["loader_after"][mode] = loader_probe(builds[mode], output, mode + "-after")
             if identity["loader_after"][mode] != identity["loader_before"][mode]:
                 raise RuntimeError(f"Loaded library or numerical probe changed: {mode}")
@@ -381,8 +455,8 @@ def main():
             if inspect_build(Path(build["executable"]).parents[1], Path(build["root"]),
                              build["checkout"]) != build:
                 raise RuntimeError(f"Build identity changed: {mode}")
-        if (len(identity["runs"]) != 2 * ROUNDS * len(workload)
-                or len(identity["paired"]) != ROUNDS * len(workload)
+        if (len(identity["runs"]) != len(modes) * rounds * len(workload)
+                or len(identity["paired"]) != rounds * len(workload)
                 or digest(harness) != identity["harness_sha256"]
                 or digest(hook) != identity["hook_sha256"]
                 or digest(Path(__file__)) != identity["collector_sha256"]
