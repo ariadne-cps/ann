@@ -4871,3 +4871,80 @@ six observations per mode and both timing distributions, then decide
 whether to add phase-level training instrumentation. Until then retain
 the current shared production dispatch. No performance campaign runs
 in CI.
+
+
+### E6d3b focused Xeon regression retest evidence (2026-12-31)
+
+Archive `ann-e6d-xeon-focused.tar.gz`, SHA-256
+`397d5a5930044ab17a7e81cbc803a55c8fb89dad0644626e22a7bf9e0510a2dc`.
+Collector SHA-256:
+`d5d1a19d202ccc1bfa64b40f67038b43532d3cf481a5d48007f5a5d2305f5d36`.
+Manifest declares `campaign_complete=true`, six rounds, 36/36
+successful processes, 12 complete E3/E5/candidate paired blocks, and
+no excluded or failed run. Independently checked every CSV/stderr,
+all 36 mode/case/round identities, all candidate panel/SIMD markers,
+and all six process-order permutations for both cases. E5 and candidate
+use the same measured Release executable SHA-256
+`2ff5032ca6f2f9c54cc9e5800899dc5e84a06b215fd705728e382a4e967cbb22`;
+E3 is pinned to `54140748c435c0c85250be990f59247a9e08d11d` with
+executable SHA-256
+`03758d82cae63b0de8019ba95b702b00d8f480187068ef61154cb7813fa0e1cd`.
+All use GCC 13.3, CMake 3.28.3 and Release. The current E5/candidate
+checkout is `b732255beaea8048d8eeedcfc91071810354a6bf`, whose 18 CI
+checks passed.
+
+Host: Intel Xeon W-2155, 10 cores / 20 logical CPUs, AVX2/FMA,
+13.8 MiB L3, Ubuntu 24.04, schedutil governor. Quadro P1000 is
+present but unused; these are CPU-only runs. The collector did not
+identify a power source (`power_supply` empty), and no frequency
+or thermal trace was captured. Do not infer fixed clock or power
+conditions.
+
+Paired E5/candidate median-time ratios, >1 favoring candidate:
+
+| Workload | Six ratios by round | Median | Wins |
+|---|---|---:|---:|
+| Multidimensional B64 train_step | 1.3467, 1.1034, 1.1301, 0.9443, 1.1169, 0.9552 | 1.1101x | 4/6 |
+| Cartpole B64 five epochs | 1.1303, 0.9529, 1.1593, 1.1344, 1.1396, 1.1517 | 1.1370x | 5/6 |
+
+For multidimensional training, candidate per-process medians in
+rounds 4 and 6 are 12.4947 ms and 12.4246 ms versus E5 11.7982 ms
+and 11.8685 ms; the corresponding candidate ranges are 10.8922–13.4230
+ms and 10.7667–13.3430 ms, wider than the other four candidate rounds
+(10.7729–10.8727 ms medians). The earlier full E6d campaign's
+0.8697x worst round did not recur; the two focused losses are milder
+(0.9443x and 0.9552x), but the intermittent regression remains.
+Cartpole has one conspicuous candidate outlier in round 2: median
+41.3353 ms, range 35.1611–42.3449 ms, while E5 median is 39.3884 ms
+with range 39.2147–39.8941 ms. The other five candidate epoch medians
+are 34.5744–35.0149 ms against E5 39.5206–40.1577 ms.
+
+E3/E5 median ratios are 3.9772x for multidimensional training and
+3.3124x for cartpole epochs. E5/candidate epoch validation records
+match exactly in all six rounds: initial/final validation loss,
+five completed epochs, 80 updates and fixed-work status. The E3
+validation records also match. Median candidate-minus-E5 process
+peak RSS is +6 KiB for multidimensional training (range -152 KiB
+to +124 KiB) and 0 for cartpole epochs. RSS remains a process
+high-water mark, not direct scratch/allocation accounting.
+
+The archive contains per-process summary statistics (median, min,
+max, MAD, p95), not the individual timed samples. Therefore it
+cannot establish whether each broad process range is one isolated
+sample or a sustained within-process shift. Six balanced process
+orders reduce simple launch-position bias but do not establish stable
+CPU frequency, thermal state or eliminate OS interference.
+
+Decision: the retest confirms a positive median candidate benefit
+for both workloads and substantially reduces the severity of the
+earlier multidimensional loss, but does not eliminate intermittent
+regressions (4/6 and 5/6 wins). Keep the shared production dispatch
+unchanged for now; neither disable it nor narrow its shape policy
+from these data. The next diagnostic must preserve individual
+per-sample timings and instrument training phases separately:
+traced forward/packing, loss/cotangent evaluation, reverse sweep,
+and optimizer update/commit. Compare E5 and candidate under the
+same six-round balanced order on Xeon. Do not infer a root cause
+from the current aggregate timings and do not add per-host duplicate
+kernels. E6d remains open pending this diagnosis and subsequent
+qualification.
