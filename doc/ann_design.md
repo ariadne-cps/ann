@@ -5013,3 +5013,96 @@ the Xeon phase archive locally and examine phase and residual
 variation without discarding adverse trials. If phase evidence
 cannot discriminate external scheduling/frequency effects, a
 separate focused system-level diagnostic may be necessary.
+
+
+### E6d4c Xeon phase evidence (2026-12-31)
+
+Measured checkout `0b98eb90da1bd334b58b98dd5968a17038b8f662`: 18/18 CI checks successful.
+Archive ann-e6d-xeon-phases.tar.gz SHA-256:
+`d1b14a155d67e76ab0347fec2a2708df908bef1640f98b01cc2d0ee2d4d485fc`.
+Manifest-reported executable SHA-256:
+`fee006193e250db23a276f57effd7159de6d860d80e6cea9bcf30f1343fededd`;
+collector SHA-256:
+`0574d0adef92c37a3507daa912e22f2c5a1f647de57bc059d92ab8a17e50ad1b`.
+All five dependency pins match the measured checkout. GCC 13.3,
+CMake 3.28.3, Release -O3 -DNDEBUG, Xeon W-2155, one worker.
+The schedutil governor is reported at both endpoints; the archive
+has no per-trial CPU frequency, affinity, scheduling or temperature
+trace. The executable itself is not included in the archive.
+
+Independently checked the archive inventory, 24/24 successful
+processes, 12 paired blocks, all 168 measured trials against the raw
+stderr, CSV settings, panel and SIMD markers, RSS, phase sums,
+training call counts, sample ordinal, and reconstructed all five
+timing statistics (min/max/median/MAD/p95). Each case/mode occupies
+both launch positions three times. No observation excluded.
+The one-step processes passed the implemented bitwise E5 checkpoint
+oracle. All six epoch pairs report identical validation losses,
+five epochs, 80 updates and fixed-work status. The epoch validation
+records are not a cross-mode checkpoint oracle for every parameter
+or optimizer moment. RSS is equal within each matched block.
+
+Per-round instrumented E5/candidate median-time ratios:
+- Multidimensional B64 train_step: 1.13329, 1.09528, 1.10314,
+  1.10745, 1.08782, 1.10589; median 1.10451, six wins.
+- Cartpole B64 five epochs: 1.10496, 1.09456, 1.11397,
+  1.09982, 1.10938, 1.09911; median 1.10239, six wins.
+
+Pooled individual-trial medians in ms (42 observations per cell;
+these component medians are not additive):
+
+| Phase | Multi E5 | Multi candidate | Cartpole E5 | Cartpole candidate |
+|---|---:|---:|---:|---:|
+| Total | 12.107197 | 11.013387 | 40.020446 | 36.318894 |
+| Traced forward/packing | 3.338248 | 2.308447 | 17.293880 | 13.779639 |
+| Loss/cotangents | 0.003536 | 0.003920 | 0.165853 | 0.164573 |
+| Reverse | 6.404170 | 6.437003 | 17.519675 | 17.525865 |
+| Optimizer | 2.437641 | 2.436660 | 3.102244 | 3.103471 |
+| Timed validation | 0 | 0 | 0.814883 | 0.724989 |
+| Residual | 0.078931 | 0.079299 | 1.030504 | 1.033250 |
+
+Every matched process median favors candidate in traced forward:
+multidimensional savings range 0.9504..1.6941 ms, cartpole
+3.3681..4.1064 ms. Reverse and optimizer pooled medians are
+essentially unchanged. This supports the intended forward-only
+optimization and provides no evidence of a persistent shared
+reverse/optimizer or residual penalty.
+
+The multidimensional round 1 is slow throughout both arms:
+15.5326/13.7057 ms total, versus about 12.1/11.0 ms in subsequent
+rounds. Both arms show increased forward, reverse and optimizer
+times, despite opposite affine producers. The candidate still wins.
+A repeated within-process alternation of optimizer and reverse
+durations is visible in both modes; it is not unique to candidate.
+No CPU mechanism is established by these observations.
+
+Cartpole candidate round 2 contains the clearest adverse individual
+trial: index 0 totals 42.835252 ms, then 39.54 ms, then settles to
+approximately 36 ms. Its slowest trial has forward 15.905764 ms,
+reverse 21.106858 ms, optimizer 3.758673 ms. Even the slowest
+candidate forward remains below the minimum E5 forward over all
+42 observations (17.113715 ms). Reverse and optimizer also slow
+together, and the process median still wins. Round 3 candidate
+also starts with a slower trial (about 39.30 ms) before stabilizing.
+All these observations remain in the archive. They are consistent
+with a transient affecting multiple phases, not an isolated
+packing regression; frequency, migration, competing work, cache
+state and instrumentation effects have not been distinguished.
+
+Decision: retain the existing shared dispatch; no kernel or shape
+policy change is justified by this diagnostic. The instrumented
+campaign has 12/12 paired median wins, but it does not erase the
+adverse uninstrumented rounds or prove the external cause. Before
+closing E6d, perform a small final uninstrumented Xeon comparison
+of these same two cases, retaining raw trial timings and process
+order; add a controlled CPU-affinity stratum with a recorded
+allowed logical CPU and SMT sibling topology, keeping both arms
+under identical settings. Preserve a normal unpinned stratum
+rather than replacing the real-use condition. Record available
+process CPU time, context switches, migration/frequency evidence
+where supported, without requiring privileged changes to governor
+or clocks; distinguish unavailable counters from zero. Separate
+diagnostics from performance timings and do not claim causation
+from affinity alone. This is a focused final gate, not a new
+kernel optimization campaign. E6d stays open pending that evidence.
+No benchmark execution in CI.
