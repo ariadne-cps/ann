@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d5b onset localized to compact traces for Xeon optimizer anomaly, with reproducible additional minor faults and unchanged training object; controlled allocation experiment and performance qualification pending |
+| E7 | Operator fusion and activation optimization | E7d5b onset localized to compact traces; E7d6a controlled glibc intervention collector implemented; local allocation evidence and performance qualification pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -6355,3 +6355,66 @@ epilogue cost remain separate issues. Do not repeat the broad
 matrix or advance to E8 before resolving the gate. No runtime
 change, CI performance run or host-specific dispatch in this
 increment.
+
+### E7d6a controlled glibc allocation intervention (2026-12-31)
+
+Parent `572303489c0590f2f32dcbf90a914e206fc82f8c`: 17/18 CI checks successful at
+preparation; no reported failure. Reuse E7b and E7c1 pinned
+Release binaries and common harness on Xeon W-2155 only.
+Add run_engine_e7_allocator.py, using existing build, loader,
+phase/raw-trial and fingerprint validators. No runtime or harness
+change. Compare a clean inherited default allocator environment
+with a single child-only setting:
+GLIBC_TUNABLES=glibc.malloc.mmap_threshold=524288.
+The GNU C Library manual documents that setting this threshold
+disables its dynamic adjustment, and smaller allocations may
+still be mapped:
+https://sourceware.org/glibc/manual/latest/html_node/Memory-Allocation-Tunables.html
+The 512 KiB fixed threshold places both Quadrotor logical trace
+sizes (388/194 KiB) and parameter/moment vectors (about 275 KiB)
+below it, whereas the multidimensional old trace (776 KiB) and
+parameter vectors (about 1110 KiB) are above it and the compact
+trace (388 KiB) is below it. Cartpole is the small-size control.
+This is a test of sensitivity to the dynamic allocation policy,
+not proof of particular allocation routes; glibc rounding,
+reuse, arena state and coupled trim-threshold behavior matter.
+No system-wide or production tunable is prescribed.
+
+Select Quadrotor B64 step, Multidimensional B64 five epochs and
+Cartpole B64 five epochs, candidate and forced E5 for each.
+Four arms (revision x allocator policy), four Williams sequences
+per case, 96 measured processes, 24 matched blocks and 672
+phase trials. Match fingerprints across revisions, policies,
+paths and rounds; preserve all raw timings, whole-child CPU,
+fault and context-switch counts, RSS, phase medians and paired
+contrasts. Record the difference of revision differences under
+fixed versus default policy for time, each phase and minor faults.
+Reject external allocator/loader overrides; record glibc version,
+page size, per-child settings and host/GPU/energy metadata.
+Retain existing distinct build and before/after library probes
+(default environment), hashes and exact schedule verification.
+No claim that whole-child counters localize a specific fault.
+
+If available, run strace after the timed campaign on all four
+arms for each of the three candidate workloads, collecting
+mmap/munmap/brk/mremap/madvise calls, arguments, returns and
+raw outputs. The tracer itself retains default settings; -E
+sets the inferior's fixed policy. Verify completed traced
+workload/result fingerprints, retain failed trace evidence,
+do not use syscall-traced times or resource counters in the
+paired timing comparison. Missing trace evidence is explicitly
+recorded. Syscalls alone do not identify individual malloc/free
+sites, phases, or live allocation peaks. No privileged operations.
+
+Next assess whether the fixed threshold removes the excess
+faults and optimizer time at E7c1, and whether the same effect
+appears in wide epochs or only selected workloads. Use syscall
+sizes and counts to check the proposed mechanism where possible.
+If supported, design bounded reusable scratch/lifetime changes
+without allocator dependencies, retaining compact logical traces,
+rollback and numerical semantics. If not, investigate alternative
+allocation/cache mechanisms. Keep earlier reverse and c2 costs
+separate. Qualify actual runtime changes with uninstrumented
+matched benchmarks; no M3 repeat for this glibc-specific
+experiment, no CI timing, no E8 advancement. The collector has
+not been executed on the target host at preparation.

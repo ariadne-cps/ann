@@ -886,3 +886,34 @@ linked symbols, not raw address-dependent disassembly equality.
 No allocator interposition, privileged profiling or system tuning.
 A controlled allocator-policy experiment remains a separate next
 step if the onset evidence warrants it. No performance work in CI.
+
+
+### E7d6 controlled Xeon allocator experiment
+
+Reuse the existing E7b and E7c1 Unix Makefiles Release builds.
+No compilation or M3 run is needed if the builds are unchanged.
+From the ANN checkout root:
+
+    git pull --ff-only origin main
+    python3 benchmarks/run_engine_e7_allocator.py --output ../ann-e7-allocator-xeon &&
+    tar -czf ../ann-e7-allocator-xeon.tar.gz -C .. ann-e7-allocator-xeon
+
+The collector requires Linux/glibc and Xeon W-2155, an unmodified
+allocator/loader environment, matched compile settings and common
+harness, and the historical pinned revisions. It compares default
+glibc against GLIBC_TUNABLES=glibc.malloc.mmap_threshold=524288
+for each child only. It does not change the shell, system or
+production settings. Six existing B64 cases (Quadrotor step,
+Multidimensional five epochs, Cartpole five epochs, each in both
+forward paths), four balanced Williams sequences, 96 processes,
+24 matched four-arm blocks and 672 measured phase trials.
+Whole-child page faults, phase medians, raw records, RSS and
+numerical equivalence are retained, including the revision-by-policy
+interaction. Optional strace runs follow the timed campaign,
+one process per candidate case and arm (12 extra processes),
+retaining mmap/munmap/brk/mremap/madvise logs and digests.
+No traced duration is used as performance evidence. Missing or
+failed tracing is reported; --skip-strace explicitly opts out.
+Use a fresh output directory for a retry, preserving partial data.
+No privileged installation or tuning is required; if strace is
+already available it will be used. No CI timing.
