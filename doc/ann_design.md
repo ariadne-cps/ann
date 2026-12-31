@@ -1241,7 +1241,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E4 | Shared native matrix/vector primitives | E4a/b CI green; E4c matched engine comparison and initial scalar baseline recorded; short-row variability to control in E5 |
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
-| E7 | Operator fusion and activation optimization | E7d3b three-build isolation complete; E7d4a focused phase diagnostic collector implemented; local diagnostic evidence and performance gate pending |
+| E7 | Operator fusion and activation optimization | E7d4b phase evidence complete; Xeon Quadrotor optimizer/commit cost and wide epoch forward/reverse costs localized; earlier-change and allocator/code-generation isolation pending |
 | E8 | Threading and bounded deterministic reductions | Planned |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
@@ -6034,3 +6034,147 @@ hosts. Next use phase and path contrasts to choose the
 smallest justified refinement or earlier-change isolation,
 then qualify that refinement uninstrumented. Preserve the
 E7 performance gate and the FP32/accelerator roadmap.
+
+### E7d4b comparative phase evidence and next isolation (2026-12-31)
+
+Parent `07989f415be048b91773e1c4f7b26a0d67c5ed27`: 18/18
+CI checks successful at verification. Independently computed archive
+SHA-256:
+- ann-e7-phases-xeon.tar.gz:
+  `2d114f5f350412c3eef0582b2936b3f17b5908ed94e859ea3f05787bae2cd765`
+- ann-e7-phases-m3.tar.gz:
+  `d4a3ff01d8dbb77fb8c7c18ed326a6d2cd4ac41125a7daa0001b68484d600641`
+
+Both campaigns complete: 288/288 successful processes, 2016
+measured phase trials, 96 three-build blocks (48 per host).
+Independently parsed every CSV and phase stderr record, checked
+shape/activation/parameter count/seed/batch/worker/sample/warmup,
+path and candidate panel/SIMD/validation panel markers, RSS,
+phase identities and counts, nonnegative phase durations and
+residual, reconstructed total min/max/median/MAD/p95 and every
+paired elapsed ratio and signed phase-median delta. Confirmed
+exact scheduled six permutations and forward/reverse traversal,
+and matching workload/result/dataset fingerprints and epoch
+validation within each workload/host across revisions, paths and
+rounds. Every fixed epoch trial reports 80 training calls; final
+epoch records show five epochs and 80 updates. No raw uninstrumented
+trial records. The result digest is for the final verified trial.
+
+The runtime trees match the E6, E7c1, E7c2 trees previously
+verified in GitHub; current c2 checkout is the parent above.
+Both archives have common harness SHA-256
+76a4635b77455a4eaec7f1ab1a73a2c6481906aca003621ac8afb365246474f1
+and collector SHA-256
+9c4cf9c2b8179d2fe4bfcd96b0c1c4498ff50ae5b073514ba0f88850c5fe0979.
+Independently compared normalized compile commands, CMake
+configuration and compiler version within each host. Checked
+before/after probe identity equality, distinct in-build library
+paths and their presence in raw loader logs. The executable and
+library hashes are manifest-reported, not recomputed without
+the binaries. M3 AC, low power off and no reported thermal
+warning at endpoints; Xeon schedutil. Neither is a continuous
+frequency or thermal record.
+
+Instrumented elapsed paired medians (wins out of six):
+
+| Workload/path | Xeon E6/c1 | Xeon E6/c2 | M3 E6/c1 | M3 E6/c2 |
+|---|---:|---:|---:|---:|
+| Quadrotor step candidate | .94543 (1) | .95421 (1) | 1.01667 (6) | 1.01439 (6) |
+| Quadrotor step E5 | .96952 (2) | .96141 (1) | 1.01875 (6) | 1.01400 (6) |
+| Multidimensional step candidate | 1.00984 (6) | 1.01328 (5) | .99785 (1) | .99774 (2) |
+| Multidimensional step E5 | 1.01833 (5) | 1.02967 (5) | 1.00106 (4) | 1.00368 (5) |
+| Multidimensional epochs candidate | .97741 (0) | .98498 (0) | .99756 (2) | .99336 (1) |
+| Multidimensional epochs E5 | .94774 (0) | .95273 (0) | 1.00300 (4) | .99943 (2) |
+| Cartpole epochs candidate | 1.04918 (6) | 1.06566 (6) | 1.03673 (6) | 1.02878 (6) |
+| Cartpole epochs E5 | 1.05350 (6) | 1.07145 (6) | 1.03255 (6) | 1.03266 (6) |
+
+Selected signed paired median differences of process phase medians,
+in milliseconds (positive is added time). The total column is
+independently aggregated from paired process total medians;
+component medians are not additive.
+
+| Host/case/path/change | Forward | Reverse | Optimizer | Validation | Total |
+|---|---:|---:|---:|---:|---:|
+| Xeon Quadrotor step candidate c1-E6 | +.04961 | -.21093 | +.32071 | 0 | +.15592 |
+| Xeon Quadrotor step E5 c1-E6 | -.02626 | -.18226 | +.31151 | 0 | +.09549 |
+| Xeon Multi epochs candidate c1-E6 | +12.66146 | +.20639 | +2.14751 | +.82077 | +18.90855 |
+| Xeon Multi epochs E5 c1-E6 | -.68602 | +27.75366 | +1.76637 | -.19603 | +51.75324 |
+| Xeon Multi epochs candidate c2-c1 | +2.33228 | -.83046 | -.33620 | +.09044 | -4.07926 |
+| M3 Multi epochs candidate c1-E6 | -.98298 | +1.93142 | +.06975 | -.04994 | +1.20269 |
+| M3 Multi epochs candidate c2-c1 | +1.56575 | +.77181 | +.18812 | +.07350 | +2.73206 |
+| M3 Multi epochs E5 c1-E6 | -3.47192 | +1.71148 | +.06377 | -.17354 | -1.84656 |
+| M3 Cartpole epochs candidate c2-c1 | +.10248 | +.02846 | +.00001 | +.00994 | +.14337 |
+
+Quadrotor Xeon: pooled medians of the 42 individual trials per
+build/path show optimizer/commit 0.36754 / 0.67266 / 0.66615 ms
+(candidate) and 0.36209 / 0.66123 / 0.66522 ms (E5), ordered
+E6/c1/c2. Paired optimizer deltas c1-E6 are positive in all six
+rounds for both paths, range +282..381 us candidate and
++254..329 us E5. Reverse improves rather than regresses.
+Thus the dominant diagnosed added time is optimizer/commit,
+not the packed activation epilogue or reverse arithmetic.
+M3 Quadrotor shows no comparable optimizer penalty, and the
+total improves in all six rounds with either path.
+
+Source verification: src/training.cpp is byte-identical across
+E6, E7a, E7b, E7c1, E7c2 (Git blob
+eb9cc68203009ad0f05ea788a06f60a5ba9e3ca0); src/network.cpp,
+dense_kernels.hpp, packed_affine.hpp, and training_forward.hpp
+are also unchanged. The optimizer timer includes copying the
+parameter vector and both moments, checked optimizer arithmetic,
+new snapshot validation, and commit/swap. The trace and prediction
+temporaries have already been destroyed when this timer begins
+(the gradient function returns first). Same source and matched
+final results do not guarantee identical machine code, allocation
+history, cache residency or execution conditions. Do not claim
+an optimizer algorithm regression or assume a memory cause yet.
+
+A concrete allocation-size hypothesis warrants testing: Quadrotor
+has 35,204 parameters (281,632 bytes per binary64 parameter/moment
+vector), old trace 397,312 bytes, compact trace 198,656 bytes.
+Trace compaction crosses the size of one parameter vector;
+allocation/release/reuse behavior might therefore change before
+the subsequent optimizer copies, even with identical optimizer
+source. Multidimensional parameter vector is 1,136,704 bytes,
+trace old/new 794,624/397,312; Cartpole parameter vector 36,360
+bytes, trace old/new 132,096/66,048. These are logical sizes,
+not observed allocator requests, capacities or mappings.
+The hypothesis is not evidence that mmap, allocator thresholds,
+cache misses or page faults explain the measured differences.
+
+Wide epochs: Xeon candidate c1 loss is concentrated in forward,
+whereas forced sample-major c1 also shows a large reverse cost
+and loses every round. M3 candidate c2 adds forward/reverse cost
+and loses 6/6 vs c1; M3 E5 path largely avoids the added c2
+elapsed penalty. Instrumented Xeon candidate c2 vs c1 wins 3/6
+(median 1.00503), unlike the earlier uninstrumented 0/6 wins.
+Do not collapse instrumented and uninstrumented ratios or assert
+a consistent c2 regression on the basis of the phase run alone.
+Cartpole remains a positive control on both paths/hosts.
+
+M3 paired RSS medians for multidimensional epochs c1-E6 and
+c2-E6 are +584/+560 KiB candidate and +1664/+1632 KiB E5.
+This again localizes the whole-process high-water change
+before c2, not to an allocation site. Xeon corresponding
+candidate values -10/0 KiB, E5 0/0. RSS includes oracle and
+instrumentation effects and cannot establish retained trace
+capacity or live allocation peaks.
+
+Decision: keep E7 open, do not roll back c2 or rewrite the
+optimizer based on these measurements. Next isolate E7a and
+E7b versus E6 and c1 on the affected workloads with the same
+common harness and phase/path controls. For Quadrotor prioritize
+the Xeon optimizer/commit anomaly: determine whether it first
+appears with compact storage, check emitted optimizer code
+and linked symbol identity, and use separate local allocator/
+page-fault diagnostics to test the concrete size/reuse hypothesis.
+If the cost appears with c1, distinguish storage effects from
+changes in the generated reverse code. Use matched uninstrumented
+runs to qualify any actual refinement. For multidimensional
+epochs, distinguish the earlier forward/reverse cost and c2
+epilogue call/locality effects from the optimizer anomaly;
+retain the Cartpole control. Scope allocator diagnostics to
+this regression and keep comprehensive allocator accounting
+in E12. No system-wide tuning, host-specific dispatch, weaker
+arithmetic checks, CI timing or premature E8. This commit
+records evidence only; no numerical code changes.
