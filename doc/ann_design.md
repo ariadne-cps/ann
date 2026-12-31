@@ -1019,6 +1019,10 @@ structural incompatibilities only at the end.
 error tolerance, and numerical equivalence criteria. No mandatory new
 machine-learning dependency; accelerated inference must not inherit
 validation claims without separate error analysis or certification.
+Optional native accelerator packaging must additionally satisfy the
+runtime-optional binary distribution acceptance contract below. A
+GPU-enabled release package must remain usable on a CPU-only host
+without installing accelerator toolkits or drivers.
 
 ### Milestone implementation order
 
@@ -4317,6 +4321,105 @@ Local maintainer benchmarking only; CI remains functional qualification.
 These are roadmap decisions, not implementation claims, and do not
 interrupt the current E6 work.
 
+#### Runtime-optional binary distribution contract (approved 2026-12-31)
+
+Distribute one standard accelerator-capable binary package per qualified
+OS/host architecture/ABI target, rather than requiring users to choose
+separate CPU-only and GPU-enabled distributions. A package may contain
+multiple shared libraries, private modules and compiled device-code
+resources; a single monolithic executable is not required. The native
+CPU engine is autonomous, always included, and usable without an
+accelerator, its driver, or its development toolkit. CPU-only source
+builds must still configure, compile and test without accelerator SDKs.
+Build-time accelerator enablement and runtime accelerator availability
+are separate concerns. Availability of a package for a particular OS
+version, architecture or GPU family is contingent on actual qualification;
+do not imply universal macOS Intel or Ubuntu ARM64 GPU support.
+
+**macOS / Metal.** Use the Apple SDK on release build hosts, keep
+Objective-C++ and Metal types private, and package precompiled Metal
+libraries (metallib) or equivalent embedded compiled resources. No Xcode,
+Metal compiler or additional SDK installation is required on the end-user
+host. Use the system Metal framework and runtime device discovery; check
+OS/API availability, device features, requested precision and successful
+pipeline creation. Choose a deployment target and guard newer symbols
+or isolate them in a lazily loaded module as needed so that optional
+Metal support cannot prevent CPU startup on the supported OS baseline.
+Do not assume the presence of a usable GPU or a specific Metal family.
+Resource lookup must work in the installed package, independently of
+the source/build tree and current working directory.
+
+**Ubuntu / CUDA.** Prefer private lazy loading of the NVIDIA Driver API
+(libcuda.so.1 via dlopen/dlsym or an equivalent isolated implementation).
+Neither the CPU core, the public consumer link interface, nor the Python
+extension may carry a mandatory CUDA/NVIDIA dynamic dependency that
+prevents CPU-only startup. An optional accelerator module may depend on
+GPU libraries provided its absence or load failure is contained and does
+not break the CPU package. CUDA development tools are needed only on
+the accelerator build host, not on the end-user host. Package compiled
+device code (cubin/fatbin and, where useful, compatible PTX) for a
+documented GPU/driver compatibility matrix; do not assume PTX JIT works
+with every older driver. The NVIDIA driver remains a requirement for
+actual CUDA execution and is supplied/installed separately, not bundled
+as an Ariadne driver. Any optional user-space CUDA library must have its
+redistribution terms, version and dependency closure checked; do not
+impose a separate toolkit installation on CPU users or silently substitute
+a different numerical backend. Prefer the Driver API alone where
+practical; the exact private module/linkage design remains an
+implementation gate, not a public API commitment.
+
+**Selection and interoperability.** Discover capability at runtime,
+distinguishing backend not built, module/driver absent, no supported
+device, incompatible version, unsupported operation/precision and
+initialization failure. Native CPU requests always remain independent of
+accelerator initialization. Explicit Metal/CUDA requests fail clearly
+when unavailable or incompatible; only an automatic selection policy
+may select a compatible CPU alternative, without hidden precision
+downgrade or masking a failed in-progress computation. Backend,
+device, precision and operation capabilities are distinct. Automatic
+selection need not prefer a GPU for small workloads. Preserve the same
+availability/selection contract for C++ and Python and for downstream
+Ariadne consumers; public headers and normal CPU link interfaces must
+not expose vendor SDK types or require vendor SDK headers. Keep the
+native CPU engine free of external CPU tensor runtimes. External GPU/NPU
+support remains optional; any future Core ML/ANE packaging follows the
+same CPU independence requirement.
+
+**Release acceptance gate.** Test the same installed GPU-capable
+package, not a separately compiled CPU-only substitute, in clean
+supported environments: (1) no NVIDIA driver or toolkit on Ubuntu;
+(2) driver present but no usable/compatible device; (3) supported GPU
+and compatible driver, with no development toolkit; (4) macOS without
+developer tools, including unsupported or unavailable GPU capability;
+(5) forced CPU, explicit unavailable accelerator and compatible
+automatic selection, including unsupported precision and operation.
+Verify CPU inference/training and C++ consumer link plus Python import
+and execution where bindings are distributed; verify actual GPU
+execution and numerical qualification on capable hosts. Inspect
+installed dependency closures (ELF DT_NEEDED/readelf or equivalent,
+Mach-O load commands/otool and Python extension dependencies), verify
+relocatable resource lookup and clean-machine execution, and test
+graceful failures using injectable discovery where real hardware cases
+are not available, without treating mocks as GPU qualification.
+Document supported deployment targets, host ABI, GPU families,
+minimum driver versions, required versus optional dependencies, and
+package signing/redistribution requirements as applicable. Preserve
+ordinary mandatory CPU CI on all platforms; optional GPU functional
+qualification is separate and maintainer performance measurement
+remains local.
+
+Implementation follows the already approved FP64/FP32 and optional
+accelerator roadmap; this acceptance contract does not interrupt E6d,
+skip E7-E12, or advance Metal/CUDA development ahead of its gates.
+No accelerator implementation or binary package is claimed by this
+documentation decision.
+
+Platform references for future implementation:
+- Apple, MTLDevice: https://developer.apple.com/documentation/metal/mtldevice
+- Apple, Metal libraries: https://developer.apple.com/documentation/metal/metal-libraries
+- NVIDIA, CUDA platform (Driver API): https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/cuda-platform.html
+- NVIDIA, CUDA compatibility: https://docs.nvidia.com/deploy/cuda-compatibility/latest/why-cuda-compatibility.html
+
 
 ### E6c1 integrated engine crossover benchmark (2026-12-30)
 
@@ -5106,3 +5209,7 @@ diagnostics from performance timings and do not claim causation
 from affinity alone. This is a focused final gate, not a new
 kernel optimization campaign. E6d stays open pending that evidence.
 No benchmark execution in CI.
+
+### Approved accelerator distribution requirement (2026-12-31)
+
+Parent `dbf6574aa62a5428cd924f495bc7c2661e958b4f`: 18/18 CI checks successful at verification. The maintainer approved runtime-optional Metal/CUDA binary distribution. The architecture decision and M9 acceptance criteria above now require a single standard accelerator-capable package per qualified platform/architecture/ABI target that remains usable on CPU-only hosts. Documentation only; the E6d final uninstrumented Xeon qualification remains the next implementation task.
