@@ -222,7 +222,17 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
     auto& scheduler = ThreadManager::instance();
     const auto worker_limit = std::min<std::size_t>(
         selection.lane_limit - 1u, scheduler.concurrency());
-    ConcurrencyBudget spawn_budget(worker_limit);
+    // Threading requires positive budget capacity even for a serial
+    // run. Hold the sole permit when the effective spawn limit is zero.
+    // Its lifetime spans all trials, including the permit-restoration
+    // check; it is released before the budget is destroyed.
+    ConcurrencyBudget spawn_budget(std::max<std::size_t>(1u, worker_limit));
+    std::optional<ConcurrencyBudget::Permit> serial_reservation;
+    if (worker_limit == 0u) {
+        serial_reservation = spawn_budget.try_acquire();
+        if (!serial_reservation)
+            throw std::logic_error("Cannot reserve the serial benchmark permit");
+    }
     const auto reverse_path = selection.managed_reverse == "sample-waves"
         ? Batch::BatchReversePath::OrderedSampleWaves
         : selection.managed_reverse == "parameter-waves"
