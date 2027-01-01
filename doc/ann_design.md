@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; E8e corrected benchmark tip 18/18 Actions green, Codecov green; M3 raw screen complete (624/624, bitwise parity); focused phase diagnostics and dispatch qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624) and focused phases (234/234) complete with bitwise parity; optional reverse-wave diagnostics implemented, CI pending; dispatch qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7429,4 +7429,87 @@ git pull --ff-only
 cmake --build build-release --target benchmark_engine --parallel
 python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-phases-focused --profile phases --lanes 1,2,4,8 --rounds 3 --conditions "AC power; low power mode off"
 tar -czf e8-phases-focused.tar.gz -C results e8-phases-focused
+```
+
+### E8e4 M3 focused phase evidence and reverse-wave attribution (2027-01-01)
+
+Maintainer archive e8-phases-focused.tar.gz SHA-256
+`8cb2cf34e4a7aa2c9942484e7ccd77051fce2ae8fc9e83730726d4bc186aa1d8`.
+Checkout `280cf272de951858af8c13062df80dd342768262`; executable
+`4a4f22dc9cb13c96408314e6ee472fe17c01f66fdc1d869d10bc2c44628512eb`
+and loaded ANN library
+`fbeed1b2d617b668b8ed222693c8b7d147e0f25365b1f6358241a5f44ac478e4`
+match the E8e3 raw screen exactly. Loaded-library probes agree.
+At entry Actions 17/18 successful (Ubuntu GCC Coverage in progress);
+both Codecov statuses green (97.30%, patch unaffected).
+
+234/234 completed unique processes, 1,638 measured trials, 6 workloads,
+13 modes/budgets, 3 rounds. Rechecked individual phase log records
+against the manifest, positive durations, nonoverlapping top-level
+phase sums, trial statistics and per-case workload/result/dataset/
+validation identity; no discrepancy. M3 Mac15,13, 4P+4E, GPU 10 cores
+Metal 4, 24 GB, AC power and low power mode disabled at endpoints;
+no recorded thermal/performance warning. Duration 225.5 seconds.
+Instrumented results are not merged with uninstrumented timings.
+
+Median across three process medians, milliseconds (independent phase
+medians need not sum to total). Four caller-inclusive lanes:
+
+| Work | Serial forward/reverse | Sample waves forward/reverse | Parameter waves forward/reverse | Parameter waves total (serial total) |
+|---|---|---|---|---|
+| Quadrotor B64 step | 0.458 / 0.994 | 0.374 / 1.523 | 0.362 / 0.804 | 1.262 (1.553) |
+| Multidimensional B64 step | 1.675 / 4.068 | 1.044 / 5.319 | 1.151 / 2.670 | 4.238 (6.208) |
+| Multidimensional B256 step | 6.738 / 16.965 | 2.268 / 21.292 | 2.439 / 9.792 | 13.030 (24.201) |
+| Stress B64 step | 6.236 / 16.049 | 3.056 / 24.859 | 3.008 / 13.262 | 18.296 (24.258) |
+| Cartpole B64 epochs | 7.248 / 10.950 | 7.775 / 26.401 | 7.328 / 23.028 | 32.000 (19.942) |
+| Multidimensional B64 epochs | 140.966 / 345.767 | 78.299 / 442.231 | 75.641 / 199.574 | 318.423 (534.703) |
+
+Parameter-wave median paired total speedups at four lanes 1.232,
+1.465, 1.857, 1.326, 0.630 and 1.654 respectively. At eight
+lanes Multidimensional B64 step reverse is slightly faster (2.413
+vs 2.670 ms) but forward is slower (1.909 vs 1.151 ms); its
+epoch reverse is nearly unchanged (201.978 vs 199.574 ms) while
+forward rises to 145.882 from 75.641 ms. Cartpole epoch forward
+only at two lanes gives paired speedup 1.058; parameter waves
+regress already at two lanes. Stress's two-lane parameter waves
+increase reverse to 22.613 ms vs 16.049 ms serial. These data
+support serial fallback and separate forward/reverse admission
+policy, not using all workers or a hardware-independent threshold.
+The optimizer is not the primary bottleneck here.
+
+The original phase timer combines reverse allocation, independent
+sweeps, checked accumulation and scheduling. Thus neither a memory
+bandwidth bottleneck nor a reduction/scheduling split can be inferred
+from its totals. Before changing the reverse representation, add an
+explicit opt-in nested diagnostic to the existing timer, covering
+slot setup (excluding admission), production including join,
+reduction including join, and actual wave/sample/batch counts.
+Remaining reverse time includes admission, validation, allocation of
+the result, destruction, mean division and timing overhead; it is
+not pure scheduler time. All wall intervals are measured on the
+caller outside worker callbacks, and belong to reverse_sweep_ns.
+No clocks in raw runs or coarse-only phase runs. Preserve existing
+phase CSV rows; emit separate reverse_wave_sample records only
+with --reverse-wave-diagnostics and --phase-diagnostics. Collector
+validates nested sums and counts. Tests exercise exact sample and wave
+counts in real managed transactions, including serial and one-row
+fallback; do not require strictly positive clock ticks. No numerical
+kernel, dispatch, optimizer or dependency change.
+
+Do not run a generic grain 4/8 sweep expecting a different wave size:
+the current grain limits admission, not work per already admitted
+lane; at B64 with four/eight lanes those grains may not reduce the
+lane count (packed forward rounds to pairs). No new tuning parameter
+until evidence. Restrict additional diagnostics to Multidimensional
+B256, Stress B64 and Cartpole B64 epochs at 2/4/8 lanes, two rounds,
+including serial control, to discriminate reverse costs and small
+work. No raw screen rerun, no CI timings. After this attribution
+decide whether common reverse improvement is justified or proceed
+to conservative cross-host dispatch qualification. E8 remains open.
+
+```sh
+git pull --ff-only
+cmake --build build-release --target benchmark_engine --parallel
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-reverse-split --profile phases --reverse-wave-diagnostics --case multidimensional-b256-train_step --case stress-b64-train_step --case cartpole-b64-train_epochs --lanes 2,4,8 --rounds 2 --conditions "AC power; low power mode off"
+tar -czf e8-reverse-split.tar.gz -C results e8-reverse-split
 ```

@@ -88,6 +88,15 @@ struct TrainingPhaseTimings {
     std::uint64_t loss_cotangent_ns = 0u;
     std::uint64_t reverse_sweep_ns = 0u;
     std::uint64_t optimizer_update_commit_ns = 0u;
+    // Optional nested reverse diagnostics; these are subsets of
+    // reverse_sweep_ns, not additional disjoint top-level phases.
+    bool split_reverse_waves = false;
+    std::uint64_t reverse_wave_setup_ns = 0u;
+    std::uint64_t reverse_wave_produce_join_ns = 0u;
+    std::uint64_t reverse_wave_reduce_join_ns = 0u;
+    std::uint64_t reverse_wave_count = 0u;
+    std::uint64_t reverse_wave_samples = 0u;
+    std::uint64_t reverse_wave_batches = 0u;
 };
 
 /** @brief Internal training-gradient entry point with optional phase timing. */

@@ -130,6 +130,7 @@ struct Options {
     unsigned lane_limit = 1u;
     unsigned block_rows = 1u;
     bool phase_diagnostics = false;
+    bool reverse_wave_diagnostics = false;
     bool raw_samples = false;
     bool result_digest = false;
     NeuralActivation hidden_activation = NeuralActivation::Tanh;
@@ -265,8 +266,10 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         if (selection.phase_diagnostics)
             phase_samples.reserve(static_cast<std::size_t>(runner.warmups()) + selection.samples);
         const auto times = runner.run(operation, selection.samples, [&] {
-            if (selection.phase_diagnostics)
+            if (selection.phase_diagnostics) {
                 phase = {};
+                phase.training.split_reverse_waves = selection.reverse_wave_diagnostics;
+            }
             prepare();
         }, work, [&] {
             verify();
@@ -300,6 +303,12 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                           << t.loss_cotangent_ns << ',' << t.reverse_sweep_ns << ','
                           << t.optimizer_update_commit_ns << ',' << sample.validation_ns
                           << ',' << sample.training_calls << '\n';
+                if (selection.reverse_wave_diagnostics)
+                    std::cerr << "reverse_wave_sample," << operation << ',' << i << ','
+                              << t.reverse_wave_setup_ns << ',' << t.reverse_wave_produce_join_ns
+                              << ',' << t.reverse_wave_reduce_join_ns << ','
+                              << t.reverse_wave_count << ',' << t.reverse_wave_samples << ','
+                              << t.reverse_wave_batches << '\n';
             }
         }
     };
@@ -674,6 +683,9 @@ int main(int argc, const char* argv[]) {
         parsers.append(make_unvalued_argument_parser(
             "", "phase-diagnostics", "Record individual training phase timings",
             [&selection] { selection.phase_diagnostics = true; }));
+        parsers.append(make_unvalued_argument_parser(
+            "", "reverse-wave-diagnostics", "Split ordered reverse waves into wall-time intervals",
+            [&selection] { selection.reverse_wave_diagnostics = true; }));
         parsers.append(make_valued_argument_parser(
             "", "panel-rows", "Experimental packed panel row limit (1..4096)",
             [&selection](const String& value) -> VoidFunction {
@@ -754,6 +766,8 @@ int main(int argc, const char* argv[]) {
             throw std::invalid_argument("result digest requires one operation");
         if (selection.raw_samples && (selection.phase_diagnostics || selection.operation.empty()))
             throw std::invalid_argument("raw samples require one operation without phase diagnostics");
+        if (selection.reverse_wave_diagnostics && !selection.phase_diagnostics)
+            throw std::invalid_argument("reverse wave diagnostics requires phase diagnostics");
         if (selection.phase_diagnostics &&
             ((selection.operation != "train_step" && selection.operation != "train_epochs") ||
              (selection.forward_path != "e5" && selection.forward_path != "candidate")))

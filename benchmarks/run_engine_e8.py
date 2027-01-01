@@ -19,6 +19,35 @@ from run_packed_affine import energy, hardware, timestamp
 
 REVERSE_MODES = ("forward", "sample-waves", "parameter-waves")
 IDENTITY_KEYS = ("workload_sha256", "result_sha256", "dataset_sha256", "validation")
+WAVE_FIELDS = ("setup_ns", "produce_join_ns", "reduce_join_ns",
+               "waves", "samples", "batches")
+
+
+def parse_reverse_waves(lines, case, mode, lanes, phase_samples):
+    records = list(csv.reader(line for line in lines if line.startswith("reverse_wave_sample,")))
+    if len(records) != len(phase_samples):
+        raise RuntimeError("Missing or duplicate reverse wave samples")
+    result = []
+    for index, (row, phase) in enumerate(zip(records, phase_samples)):
+        if len(row) != 9 or row[1] != case["operation"] or int(row[2]) != index:
+            raise RuntimeError(f"Invalid reverse wave sample: {row}")
+        values = dict(zip(WAVE_FIELDS, map(int, row[3:])))
+        nested = sum(values[key] for key in WAVE_FIELDS[:3])
+        if min(values.values()) < 0 or nested > phase["reverse_sweep_ns"]:
+            raise RuntimeError(f"Inconsistent reverse wave phase totals: {row}")
+        if mode in ("serial", "forward") or lanes == 1:
+            if any(values.values()):
+                raise RuntimeError(f"Unexpected wave work on serial reverse: {row}")
+        elif values["batches"]:
+            if (values["batches"] != case["training_calls"] or
+                    values["samples"] != case["batch"] * values["batches"] or
+                    not values["batches"] <= values["waves"] <= values["samples"] or
+                    values["waves"] * lanes < values["samples"]):
+                raise RuntimeError(f"Unexpected wave workload: {row}")
+        elif any(values.values()):
+            raise RuntimeError(f"Unexpected nonzero wave fields without admitted batches: {row}")
+        result.append(dict(values, reverse_other_ns=phase["reverse_sweep_ns"] - nested))
+    return result
 
 
 def workload(profile):
@@ -94,7 +123,8 @@ def mode_key(mode, lanes):
     return mode if mode == "serial" else f"{mode}-l{lanes}"
 
 
-def validate_run(csv_path, stderr_path, case, path, mode, lanes, maximum, grain, instrumented):
+def validate_run(csv_path, stderr_path, case, path, mode, lanes, maximum, grain, instrumented,
+                 split_reverse=False):
     result = verify(csv_path, stderr_path, case, path, SAMPLES, WARMUPS, workers=lanes)
     lines = stderr_path.read_text(errors="replace").splitlines()
     if mode == "serial":
@@ -131,6 +161,13 @@ def validate_run(csv_path, stderr_path, case, path, mode, lanes, maximum, grain,
             key: statistics.median(row[key] for row in result["phase_samples"])
             for key in (*PHASES, "residual_ns")
         }
+        if split_reverse:
+            result["reverse_wave_samples"] = parse_reverse_waves(
+                lines, case, mode, lanes, result["phase_samples"])
+            result["reverse_wave_median"] = {
+                key: statistics.median(row[key] for row in result["reverse_wave_samples"])
+                for key in (*WAVE_FIELDS, "reverse_other_ns")
+            }
     else:
         verify_uninstrumented_samples(lines, case, result)
         for stage in ("before", "after"):
@@ -145,6 +182,8 @@ def main():
     parser.add_argument("--build-dir", type=Path, default=Path("build-release"))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--profile", choices=("screen", "phases"), default="screen")
+    parser.add_argument("--reverse-wave-diagnostics", action="store_true",
+                        help="Split reverse wave intervals in the phases profile only")
     parser.add_argument("--forward-path", choices=("candidate", "e5"), default="candidate")
     parser.add_argument("--lanes", default="1,2,4,8,16,max",
                         help="Caller-inclusive budgets; unsupported values omitted")
@@ -169,6 +208,8 @@ def main():
         cases = [case for case in cases if case["id"] in selected]
     if sys.platform not in ("darwin", "linux"):
         parser.error("Use a local macOS or Linux Release build")
+    if args.reverse_wave_diagnostics and args.profile != "phases":
+        parser.error("--reverse-wave-diagnostics requires --profile phases")
     if args.rounds < 1 or not 1 <= args.block_rows <= 4096:
         parser.error("Invalid rounds or block grain")
     root = Path(__file__).resolve().parents[1]
@@ -181,6 +222,7 @@ def main():
     identity = {
         "campaign": "E8e2-local-managed-scaling", "profile": args.profile,
         "instrumented": args.profile == "phases", "started_utc": timestamp(),
+        "split_reverse_waves": args.reverse_wave_diagnostics,
         "build": build, "collector_sha256": digest(Path(__file__)),
         "helpers": {name: digest(Path(__file__).with_name(name)) for name in helper_names},
         "system": platform.system(), "release": platform.release(),
@@ -212,6 +254,8 @@ def main():
                    "--hidden-activation", case["activation"], "--forward-path", args.forward_path,
                    "--samples", str(SAMPLES), "--warmups", str(WARMUPS), "--result-digest",
                    "--phase-diagnostics" if identity["instrumented"] else "--raw-samples"]
+        if args.reverse_wave_diagnostics:
+            command.append("--reverse-wave-diagnostics")
         if mode != "serial":
             command += ["--managed-reverse", mode, "--lane-limit", str(lanes),
                         "--block-rows", str(args.block_rows)]
@@ -232,7 +276,7 @@ def main():
             run.check_returncode()
             result = validate_run(csv_path, stderr_path, case, args.forward_path,
                                   mode, lanes, identity["maximum_workers"], args.block_rows,
-                                  identity["instrumented"])
+                                  identity["instrumented"], args.reverse_wave_diagnostics)
             record["result"] = result
             record["status"] = "completed"
             return result

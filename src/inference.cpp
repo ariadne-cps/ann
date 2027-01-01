@@ -655,7 +655,8 @@ bool reverse_batch_ordered_waves(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& output_cotangents,
     const ForwardTraceBatch& traces, const ManagedForwardOptions& options,
-    std::span<double> reduced, Detail::BatchReversePath reverse_path) {
+    std::span<double> reduced, Detail::BatchReversePath reverse_path,
+    Detail::TrainingPhaseTimings* phase_timings) {
     const IndependentBlockPlan plan(inputs.size(), options.minimum_block_rows,
                                     options.lane_limit, options.scheduler.concurrency(),
                                     &options.spawn_budget);
@@ -663,6 +664,16 @@ bool reverse_batch_ordered_waves(
     if (lanes <= 1u)
         return false;
 
+    // Caller-side wall intervals include task submission and join,
+    // not summed worker CPU time. No clocks in ordinary measurements
+    // or in the original coarse phase profile.
+    using Clock = std::chrono::steady_clock;
+    const bool split_waves = phase_timings && phase_timings->split_reverse_waves;
+    const auto setup_started = split_waves ? Clock::now() : Clock::time_point{};
+    const auto elapsed_ns = [](Clock::time_point started) {
+        return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+            Clock::now() - started).count());
+    };
     struct ReverseSlot {
         LayerScratch scratch;
         std::vector<double> gradient;
@@ -676,9 +687,14 @@ bool reverse_batch_ordered_waves(
     slots.reserve(lanes);
     for (std::size_t lane_index = 0u; lane_index < lanes; ++lane_index)
         slots.emplace_back(snapshot.network());
+    if (split_waves) {
+        phase_timings->reverse_wave_setup_ns += elapsed_ns(setup_started);
+        ++phase_timings->reverse_wave_batches;
+    }
 
     for (std::size_t first = 0u; first < inputs.size();) {
         const auto count = std::min(lanes, inputs.size() - first);
+        const auto produce_started = split_waves ? Clock::now() : Clock::time_point{};
         plan.execute(options.scheduler, count, [&](std::size_t begin, std::size_t end) {
             for (std::size_t slot_index = begin; slot_index < end; ++slot_index) {
                 const auto n = first + slot_index;
@@ -687,6 +703,9 @@ bool reverse_batch_ordered_waves(
                     output_cotangents[n], slot.scratch, slot.gradient, slot.input_adjoint);
             }
         });
+        if (split_waves)
+            phase_timings->reverse_wave_produce_join_ns += elapsed_ns(produce_started);
+        const auto reduce_started = split_waves ? Clock::now() : Clock::time_point{};
         // One reduction body for both controls. Each parameter retains
         // increasing sample order, including across wave boundaries.
         // Never combine partial sums or omit any signed-zero addition.
@@ -699,6 +718,11 @@ bool reverse_batch_ordered_waves(
             plan.execute(options.scheduler, reduced.size(), reduce_range);
         else
             reduce_range(0u, reduced.size());
+        if (split_waves) {
+            phase_timings->reverse_wave_reduce_join_ns += elapsed_ns(reduce_started);
+            ++phase_timings->reverse_wave_count;
+            phase_timings->reverse_wave_samples += static_cast<std::uint64_t>(count);
+        }
         // All reads of the slots and writes to the accumulator have
         // finished before any slot may be overwritten by the next wave.
         first += count;
@@ -721,7 +745,8 @@ NeuralBatchGradientResult differentiate_batch_impl(
     NeuralGradientReduction reduction,
     const ForwardTraceBatch* traces,
     const ManagedForwardOptions* parallel_reverse = nullptr,
-    Detail::BatchReversePath reverse_path = Detail::BatchReversePath::Serial) {
+    Detail::BatchReversePath reverse_path = Detail::BatchReversePath::Serial,
+    Detail::TrainingPhaseTimings* phase_timings = nullptr) {
     validate_reduction(reduction);
     if (inputs.size() != output_cotangents.size())
         throw std::invalid_argument("Mismatched neural gradient batch sizes");
@@ -740,7 +765,7 @@ NeuralBatchGradientResult differentiate_batch_impl(
         if (parallel_reverse)
             reverse_completed = reverse_batch_ordered_waves(
                 snapshot, inputs, output_cotangents, *traces, *parallel_reverse,
-                result.parameter_gradient, reverse_path);
+                result.parameter_gradient, reverse_path, phase_timings);
     }
     if (!reverse_completed) {
         const auto input_width = snapshot.network().input_dimension();
@@ -902,7 +927,8 @@ std::vector<double> parameter_gradient_with_predictions_impl(
     const auto reverse_started = phase_timings ? Clock::now() : Clock::time_point{};
     auto result = differentiate_batch_impl<false>(
         snapshot, inputs, output_cotangents, NeuralGradientReduction::Mean, &traces,
-        reverse_path == Detail::BatchReversePath::Serial ? nullptr : parallel, reverse_path);
+        reverse_path == Detail::BatchReversePath::Serial ? nullptr : parallel,
+        reverse_path, phase_timings);
     if (phase_timings)
         phase_timings->reverse_sweep_ns += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(

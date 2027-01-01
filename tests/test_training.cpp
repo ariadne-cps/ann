@@ -998,11 +998,24 @@ class TestTraining : public Testing::ContextFixture {
                                 const auto expected = Batch::TrainingAccess::train_batch_sample_major(
                                     baseline, inputs, targets);
                                 Batch::TrainingPhaseTimings timings;
+                                timings.split_reverse_waves = true;
                                 const auto actual = Batch::TrainingAccess::train_batch_managed(
                                     candidate, inputs, targets, path, managed, &timings);
                                 ARIADNE_TESTING_EXPECT_EQUAL(bits(actual), bits(expected));
                                 compare_state(candidate.export_checkpoint(), baseline.export_checkpoint());
                                 ARIADNE_TESTING_EXPECT_EQUAL(budget.available(), std::size_t{1});
+                                const bool has_waves = reverse != Batch::BatchReversePath::Serial &&
+                                    scheduler.concurrency() != 0u && samples > 1u;
+                                ARIADNE_TESTING_EXPECT_EQUAL(timings.reverse_wave_batches,
+                                    has_waves ? std::uint64_t{1} : std::uint64_t{0});
+                                ARIADNE_TESTING_EXPECT_EQUAL(timings.reverse_wave_samples,
+                                    has_waves ? static_cast<std::uint64_t>(samples) : std::uint64_t{0});
+                                ARIADNE_TESTING_EXPECT_EQUAL(timings.reverse_wave_count,
+                                    has_waves ? static_cast<std::uint64_t>((samples + 1u) / 2u)
+                                              : std::uint64_t{0});
+                                ARIADNE_TESTING_PROVE(timings.reverse_wave_setup_ns +
+                                    timings.reverse_wave_produce_join_ns +
+                                    timings.reverse_wave_reduce_join_ns <= timings.reverse_sweep_ns);
                                 auto invalid = inputs;
                                 invalid.back().pop_back();
                                 const auto before = candidate.export_checkpoint();
