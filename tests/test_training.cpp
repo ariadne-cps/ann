@@ -1038,17 +1038,27 @@ class TestTraining : public Testing::ContextFixture {
                                 can_spawn && samples >= 2u ? std::size_t{2} : std::size_t{1});
                             ARIADNE_TESTING_EXPECT_EQUAL(training_choice.lanes,
                                 can_spawn && samples >= 3u ? std::size_t{2} : std::size_t{1});
+                            Batch::ManagedDispatchChoice reported_forward;
                             const auto predictions = Batch::infer_batch_calibrated(
-                                model, inputs, path, managed, calibration);
+                                model, inputs, path, managed, calibration, &reported_forward);
+                            ARIADNE_TESTING_EXPECT_EQUAL(reported_forward.lanes, forward_choice.lanes);
+                            ARIADNE_TESTING_PROVE(reported_forward.reverse_path == forward_choice.reverse_path);
                             const auto reference = Batch::infer_batch_sample_major(model, inputs);
                             ARIADNE_TESTING_EXPECT_EQUAL(predictions.size(), reference.size());
-                            for (std::size_t n = 0u; n < reference.size(); ++n)
+                            const auto unreported = Batch::infer_batch_calibrated(
+                                model, inputs, path, managed, calibration);
+                            for (std::size_t n = 0u; n < reference.size(); ++n) {
                                 compare(predictions.at(n), reference[n]);
+                                compare(unreported.at(n), reference[n]);
+                            }
                             const auto before = candidate.export_checkpoint();
                             const auto trace_address = Batch::TrainingAccess::retained_trace_address(candidate);
+                            Batch::ManagedDispatchChoice reported_loss;
                             ARIADNE_TESTING_EXPECT_EQUAL(bits(Batch::TrainingAccess::loss_batch_calibrated(
-                                candidate, inputs, targets, path, managed, calibration)),
+                                candidate, inputs, targets, path, managed, calibration, &reported_loss)),
                                 bits(Batch::TrainingAccess::loss_batch_sample_major(baseline, inputs, targets)));
+                            ARIADNE_TESTING_EXPECT_EQUAL(reported_loss.lanes, forward_choice.lanes);
+                            ARIADNE_TESTING_PROVE(reported_loss.reverse_path == forward_choice.reverse_path);
                             compare_state(candidate.export_checkpoint(), before);
                             ARIADNE_TESTING_PROVE(trace_address ==
                                 Batch::TrainingAccess::retained_trace_address(candidate));
@@ -1056,8 +1066,11 @@ class TestTraining : public Testing::ContextFixture {
                             timings.split_reverse_waves = true;
                             const auto expected = Batch::TrainingAccess::train_batch_sample_major(
                                 baseline, inputs, targets);
+                            Batch::ManagedDispatchChoice reported_training;
                             const auto actual = Batch::TrainingAccess::train_batch_calibrated(
-                                candidate, inputs, targets, path, managed, calibration, &timings);
+                                candidate, inputs, targets, path, managed, calibration, &timings, &reported_training);
+                            ARIADNE_TESTING_EXPECT_EQUAL(reported_training.lanes, training_choice.lanes);
+                            ARIADNE_TESTING_PROVE(reported_training.reverse_path == training_choice.reverse_path);
                             ARIADNE_TESTING_EXPECT_EQUAL(bits(actual), bits(expected));
                             compare_state(candidate.export_checkpoint(), baseline.export_checkpoint());
                             ARIADNE_TESTING_EXPECT_EQUAL(timings.reverse_wave_batches,

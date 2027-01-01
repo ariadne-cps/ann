@@ -58,6 +58,19 @@ def workload(profile):
                           batch=batch, operation=operation, activation="tanh",
                           training_calls=1, **extra))
 
+    if profile == "dispatch":
+        for shape, batch in (("pendulum", 1), ("cartpole", 64),
+                             ("quadrotor", 64), ("multidimensional", 65),
+                             ("multidimensional", 256), ("stress", 64)):
+            add(shape, batch, "infer_batch")
+        for shape, batch in (("cartpole", 16), ("multidimensional", 65),
+                             ("multidimensional", 256), ("stress", 64)):
+            add(shape, batch, "train_step")
+        for shape, batch in (("cartpole", 64), ("multidimensional", 64),
+                             ("multidimensional", 65), ("multidimensional", 256)):
+            add(shape, batch, "train_epochs", epochs=5, dataset_size=1024, target_loss=0.0)
+            cases[-1]["training_calls"] = 5 * ((1024 + batch - 1) // batch)
+        return cases
     if profile == "screen":
         # Include serial-sized work, an odd fallback, eligible packed
         # shapes, larger batches and the largest existing stress model.
@@ -114,13 +127,65 @@ def lane_budgets(requested, maximum):
     return sorted(result)
 
 
-def modes_for(case, budgets):
+def modes_for(case, budgets, calibration=None):
+    if calibration:
+        modes = ("forward",) if case["operation"] == "infer_batch" else ("forward", "parameter-waves")
+        return ([("serial", 1)] +
+                [(f"calibrated-{calibration}", lanes) for lanes in budgets] +
+                [(mode, lanes) for lanes in budgets if lanes in (4, 8) for mode in modes])
     modes = ("forward",) if case["operation"] == "infer_batch" else REVERSE_MODES
     return [("serial", 1)] + [(mode, lanes) for lanes in budgets for mode in modes]
 
 
 def mode_key(mode, lanes):
     return mode if mode == "serial" else f"{mode}-l{lanes}"
+
+
+def expected_dispatch(calibration, training, rows, parameters, lanes):
+    # Independent verifier of the provisional E8f1 calibration contract.
+    if calibration == "m3":
+        selected = 4 if rows >= 64 and parameters >= 100000 and lanes >= 4 else 1
+    elif training:
+        selected = 8 if rows >= 256 and parameters >= 100000 and lanes >= 8 else 1
+    elif rows >= 64 and parameters >= 100000 and lanes >= 8:
+        selected = 8
+    elif rows >= 64 and parameters >= 4000 and lanes >= 4:
+        selected = 4
+    else:
+        selected = 1
+    return selected, "parameter-waves" if training and selected > 1 else "serial"
+
+
+def verify_dispatch_choices(lines, case, mode, lanes):
+    records = list(csv.reader(line for line in lines if line.startswith("dispatch_choice,")))
+    if not mode.startswith("calibrated-"):
+        if records:
+            raise RuntimeError("Unexpected calibration records in explicit control")
+        return None
+    calibration = mode.removeprefix("calibrated-")
+    training = case["operation"] != "infer_batch"
+    batch = case["batch"]
+    roles = {"work": (batch, training)}
+    if case["operation"] == "train_epochs":
+        if case["dataset_size"] < batch:
+            roles.pop("work")
+        tail = case["dataset_size"] % batch
+        if tail:
+            roles["tail"] = (tail, True)
+        roles["validation"] = (256, False)
+    expected = {}
+    parameters = parameter_count(case["shape"])
+    for role, (rows, is_training) in roles.items():
+        selected, reverse = expected_dispatch(calibration, is_training, rows, parameters, lanes)
+        expected[role] = {"rows": rows, "lanes": selected, "reverse": reverse}
+    actual = {}
+    for row in records:
+        if len(row) != 5 or row[1] in actual:
+            raise RuntimeError(f"Invalid or duplicate dispatch choice: {row}")
+        actual[row[1]] = {"rows": int(row[2]), "lanes": int(row[3]), "reverse": row[4]}
+    if actual != expected:
+        raise RuntimeError(f"Dispatch choice mismatch: {actual!r}, expected {expected!r}")
+    return actual
 
 
 def validate_run(csv_path, stderr_path, case, path, mode, lanes, maximum, grain, instrumented,
@@ -137,6 +202,9 @@ def validate_run(csv_path, stderr_path, case, path, mode, lanes, maximum, grain,
         for key, value in expected.items():
             if one(lines, key) != str(value):
                 raise RuntimeError(f"Managed identity mismatch: {key}")
+    choices = verify_dispatch_choices(lines, case, mode, lanes)
+    if choices is not None:
+        result["dispatch_choices"] = choices
     if one(lines, "hidden_activation") != case["activation"]:
         raise RuntimeError("Hidden activation mismatch")
     operation, fingerprint = one(lines, "result_sha256").split(",")
@@ -181,7 +249,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=Path("build-release"))
     parser.add_argument("--output", type=Path)
-    parser.add_argument("--profile", choices=("screen", "phases"), default="screen")
+    parser.add_argument("--profile", choices=("screen", "phases", "dispatch"), default="screen")
+    parser.add_argument("--calibration", choices=("m3", "xeon"),
+                        help="Explicit reference calibration for dispatch profile")
     parser.add_argument("--reverse-wave-diagnostics", action="store_true",
                         help="Split reverse wave intervals in the phases profile only")
     parser.add_argument("--forward-path", choices=("candidate", "e5"), default="candidate")
@@ -208,6 +278,10 @@ def main():
         cases = [case for case in cases if case["id"] in selected]
     if sys.platform not in ("darwin", "linux"):
         parser.error("Use a local macOS or Linux Release build")
+    if (args.profile == "dispatch") != (args.calibration is not None):
+        parser.error("--calibration is required only for --profile dispatch")
+    if args.calibration and (args.forward_path != "candidate" or args.block_rows != 1):
+        parser.error("dispatch profile requires candidate forward path and grain 1")
     if args.reverse_wave_diagnostics and args.profile != "phases":
         parser.error("--reverse-wave-diagnostics requires --profile phases")
     if args.rounds < 1 or not 1 <= args.block_rows <= 4096:
@@ -220,7 +294,9 @@ def main():
                     "run_engine_e7.py", "run_engine_phase_diagnostics.py",
                     "run_packed_affine.py", "inspect_engine_libraries.py")
     identity = {
-        "campaign": "E8e2-local-managed-scaling", "profile": args.profile,
+        "campaign": ("E8f2-local-calibrated-dispatch" if args.calibration
+                     else "E8e2-local-managed-scaling"), "profile": args.profile,
+        "calibration": args.calibration,
         "instrumented": args.profile == "phases", "started_utc": timestamp(),
         "split_reverse_waves": args.reverse_wave_diagnostics,
         "build": build, "collector_sha256": digest(Path(__file__)),
@@ -295,7 +371,7 @@ def main():
         budgets = lane_budgets(args.lanes, maximum)
         identity["maximum_workers"] = maximum
         identity["lane_budgets"] = budgets
-        identity["planned_runs"] = args.rounds * sum(len(modes_for(c, budgets)) for c in cases)
+        identity["planned_runs"] = args.rounds * sum(len(modes_for(c, budgets, args.calibration)) for c in cases)
         save()
         print(f"Planned benchmark processes: {identity['planned_runs']}; lane budgets: {budgets}",
               flush=True)
@@ -303,7 +379,7 @@ def main():
         for round_index in range(1, args.rounds + 1):
             traversal = cases if round_index % 2 else list(reversed(cases))
             for case_index, case in enumerate(traversal):
-                modes = modes_for(case, budgets)
+                modes = modes_for(case, budgets, args.calibration)
                 shift = (round_index - 1 + case_index) % len(modes)
                 order = modes[shift:] + modes[:shift]
                 if round_index % 2 == 0:
@@ -336,8 +412,13 @@ def main():
                         "work_samples_per_second": work * 1e9 / result["median_ns"],
                         "peak_rss_bytes": result["peak_rss_bytes"],
                         "extra_gradient_bytes_upper_bound": (
+                            8 * max((entry["lanes"] for entry in result["dispatch_choices"].values()
+                                     if entry["reverse"] == "parameter-waves"), default=0)
+                                * parameter_count(case["shape"])
+                            if "dispatch_choices" in result else
                             8 * lanes * parameter_count(case["shape"])
                             if mode in REVERSE_MODES[1:] and lanes > 1 else 0),
+                        "dispatch_choices": json.dumps(result.get("dispatch_choices"), sort_keys=True),
                         "result_sha256": result["result_sha256"],
                     })
                 save()
@@ -360,7 +441,7 @@ def main():
             writer.writerows(paired)
         summary = []
         for case in cases:
-            for mode, lanes in modes_for(case, budgets):
+            for mode, lanes in modes_for(case, budgets, args.calibration):
                 key = mode_key(mode, lanes)
                 rows = [r for r in paired if r["case"] == case["id"] and r["mode"] == key]
                 summary.append({

@@ -210,7 +210,8 @@ std::vector<std::vector<double>> infer_batch_calibrated(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
     const BatchTrainingPath* path, const ManagedBatchTraining& managed,
-    const ManagedDispatchCalibration& calibration);
+    const ManagedDispatchCalibration& calibration,
+    ManagedDispatchChoice* selected_choice = nullptr);
 
 /** @brief Private managed forward-trace candidate with ordered mean reduction.
  *  A null path selects sample-major trace production; otherwise use the
@@ -279,13 +280,15 @@ struct TrainingAccess {
                               const BatchTrainingPath* path,
                               const ManagedBatchTraining& managed,
                               const ManagedDispatchCalibration& calibration,
-                              TrainingPhaseTimings* timings = nullptr);
+                              TrainingPhaseTimings* timings = nullptr,
+                              ManagedDispatchChoice* selected_choice = nullptr);
     static double loss_batch_calibrated(const NeuralTrainingSession& session,
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets,
                               const BatchTrainingPath* path,
                               const ManagedBatchTraining& managed,
-                              const ManagedDispatchCalibration& calibration);
+                              const ManagedDispatchCalibration& calibration,
+                              ManagedDispatchChoice* selected_choice = nullptr);
     static double train_batch_diagnostic(NeuralTrainingSession& session,
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets,

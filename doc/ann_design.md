@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f1 corrected functional CI green, coverage below gate; E8f2a calibrated transaction access implemented, CI pending; benchmark dispatch validation pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f2a functionally qualified and coverage recovered; E8f2b calibrated benchmark and held-out workload collector implemented, CI/local qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7828,3 +7828,62 @@ benchmark and collector, report selected ceiling/path apart from
 actual admission, add held-out B256 multi-epoch and odd workload
 cases, then local qualification on both reference hosts. No automatic
 production dispatch or E9 until evidence and gate decisions.
+
+### E8f2b explicit calibrated benchmark qualification collector (2027-01-01)
+
+At entry E8f2a `8afeae57c4e8b6805109ed84a4f87483e3ac3473`
+passed all 18 Actions checks including both sanitizer jobs;
+Codecov project 97.41%, patch 100%, both green. The earlier
+coverage regression has been recovered.
+
+Expose calibrated-m3 and calibrated-xeon as explicit managed modes
+in benchmark_engine. Neither is automatically identified with a CPU
+architecture. Call the existing calibrated transaction access inside
+the timed operation; record the choice returned by that operation
+via an optional caller-owned output, with no logging in the timed
+region. Emit the final trial's selected ceiling and reverse path
+for work, epoch tail when present, and validation separately.
+These are decisions, not measurements of actual admitted lanes
+or utilization. The benchmark still checks restoration of shared
+permits after every trial. No kernel, policy threshold, optimizer,
+public API or dependency change. Extend functional tests of the
+choice report and preserve optional-report behavior.
+
+The dispatch collector uses the same workload identities, raw
+trial and Release build/library checks, fixed work, paired ratios
+and three rounds. Add a separate dispatch profile with 6 inference,
+4 single-step and 4 multi-epoch cases, including held-out odd B65
+and B256 sustained training. B65 epochs include a smaller final
+batch of 49, which exercises the selector on each actual batch.
+With requested ceilings 1/2/4/8, compare calibrated execution at
+all four budgets, E7 serial, and explicit forward and parameter-wave
+controls at 4/8 (inference forward only). Independently verify the
+recorded choices against the calibration, including the validation
+and tail. Preserve the logical extra gradient bound for the
+calibrated reverse selection; the bound is not an allocation
+measurement. Existing screen and phases profiles retain their
+workloads and behavior. No benchmark timing in CI.
+
+Run a short local smoke first, then the dispatch campaign on each
+reference host with its explicitly named calibration. Both must
+retain identical within-host result/checkpoint/dataset fingerprints.
+Do not declare E8 complete until the actual selected policy and
+fallbacks are assessed. The benchmark report covers the final
+trial's choices under an isolated fixed budget; exhausted permits
+and transaction failure are covered by functional tests, not by
+simulating additional competing load during this timing campaign.
+The held-out Xeon B256 epochs are specifically required before any
+parallel training default. No automatic production dispatch yet.
+
+```sh
+git pull --ff-only
+cmake --build build-release --target benchmark_engine --parallel
+# M3:
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-dispatch-m3-smoke --profile dispatch --calibration m3 --case multidimensional-b65-train_epochs --lanes 1,4 --rounds 1
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-dispatch-m3 --profile dispatch --calibration m3 --lanes 1,2,4,8 --rounds 3
+tar -czf e8-dispatch-m3.tar.gz -C results e8-dispatch-m3
+# Xeon:
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-dispatch-xeon-smoke --profile dispatch --calibration xeon --case multidimensional-b256-train_epochs --lanes 1,8 --rounds 1
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-dispatch-xeon --profile dispatch --calibration xeon --lanes 1,2,4,8 --rounds 3
+tar -czf e8-dispatch-xeon.tar.gz -C results e8-dispatch-xeon
+```

@@ -339,9 +339,11 @@ std::vector<std::vector<double>> NeuralCpu::Detail::infer_batch_calibrated(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
     const BatchTrainingPath* path, const ManagedBatchTraining& managed,
-    const ManagedDispatchCalibration& calibration) {
+    const ManagedDispatchCalibration& calibration, ManagedDispatchChoice* selected_choice) {
     const auto choice = select_managed_dispatch(calibration, false, snapshot.network(),
                                                inputs.size(), managed);
+    if (selected_choice)
+        *selected_choice = choice;
     if (choice.lanes == 1u) {
         if (path)
             return infer_batch_with_path(snapshot, inputs, path->affine, path->panel_rows);
@@ -361,9 +363,11 @@ double NeuralCpu::Detail::TrainingAccess::train_batch_calibrated(
     const std::vector<std::vector<double>>& targets,
     const BatchTrainingPath* path, const ManagedBatchTraining& managed,
     const ManagedDispatchCalibration& calibration,
-    TrainingPhaseTimings* timings) {
+    TrainingPhaseTimings* timings, ManagedDispatchChoice* selected_choice) {
     const auto choice = select_managed_dispatch(calibration, true,
         session.snapshot_.network(), inputs.size(), managed);
+    if (selected_choice)
+        *selected_choice = choice;
     if (choice.lanes == 1u)
         return session.train_batch_impl(inputs, targets, path, timings);
     const ManagedBatchTraining selected{managed.scheduler, managed.minimum_block_rows,
@@ -376,10 +380,10 @@ double NeuralCpu::Detail::TrainingAccess::loss_batch_calibrated(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& targets,
     const BatchTrainingPath* path, const ManagedBatchTraining& managed,
-    const ManagedDispatchCalibration& calibration) {
+    const ManagedDispatchCalibration& calibration, ManagedDispatchChoice* selected_choice) {
     validate_training_batch(session.snapshot_.network(), session.loss_, inputs, targets);
     const auto predictions = infer_batch_calibrated(session.snapshot_, inputs, path,
-                                                   managed, calibration);
+                                                   managed, calibration, selected_choice);
     return evaluate_predictions(session.loss_, predictions, targets, false).mean_loss;
 }
 

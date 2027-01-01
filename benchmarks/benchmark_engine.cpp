@@ -241,6 +241,17 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
             : Batch::BatchReversePath::Serial;
     const Batch::ManagedBatchTraining managed_options{
         scheduler, selection.block_rows, selection.lane_limit, spawn_budget, reverse_path};
+    const Batch::ManagedDispatchCalibration* calibration =
+        selection.managed_reverse == "calibrated-m3" ? &Batch::m3_screen_calibration :
+        selection.managed_reverse == "calibrated-xeon" ? &Batch::xeon_screen_calibration : nullptr;
+    Batch::ManagedDispatchChoice work_choice, tail_choice, validation_choice;
+    // Selected ceilings, not actual worker occupancy or proof of admission.
+    const auto emit_choice = [](const char* role, std::size_t rows,
+                                const Batch::ManagedDispatchChoice& choice) {
+        std::cerr << "dispatch_choice," << role << ',' << rows << ',' << choice.lanes
+                  << ',' << (choice.reverse_path == Batch::BatchReversePath::OrderedParameterWaves
+                              ? "parameter-waves" : "serial") << '\n';
+    };
     const auto managed_path_for = [&](std::size_t rows) -> std::optional<Batch::BatchTrainingPath> {
         if (selection.forward_path == "candidate") {
             const auto panel = Batch::candidate_packed_panel_rows(initial.network(), rows);
@@ -333,7 +344,11 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
     report("infer_batch", [&] {
                if (managed) {
                    const auto selected_path = managed_path_for(inputs.size());
-                   if (selected_path)
+                   if (calibration)
+                       result = Batch::infer_batch_calibrated(initial, inputs,
+                           selected_path ? &*selected_path : nullptr, managed_options,
+                           *calibration, &work_choice);
+                   else if (selected_path)
                        result = Batch::infer_batch_parallel_with_path(
                            initial, inputs, selected_path->affine, selected_path->panel_rows,
                            scheduler, selection.block_rows, selection.lane_limit, spawn_budget);
@@ -367,6 +382,8 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                }
            });
     emit_result("infer_batch", [&](ResultDigest& digest) { digest.rows(result); });
+    if (calibration && selection.operation == "infer_batch")
+        emit_choice("work", batch, work_choice);
     const auto check_vector = [](const std::vector<double>& values, std::size_t count) {
         if (values.size() != count)
             throw std::runtime_error("invalid derivative or inference dimension");
@@ -418,9 +435,14 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
     }
     const auto managed_train = [&](const auto& x, const auto& y) {
         const auto selected_path = managed_path_for(x.size());
-        const auto value = Batch::TrainingAccess::train_batch_managed(
-            trainer, x, y, selected_path ? &*selected_path : nullptr, managed_options,
-            selection.phase_diagnostics ? &phase.training : nullptr);
+        const auto value = calibration
+            ? Batch::TrainingAccess::train_batch_calibrated(
+                trainer, x, y, selected_path ? &*selected_path : nullptr, managed_options,
+                *calibration, selection.phase_diagnostics ? &phase.training : nullptr,
+                x.size() == batch ? &work_choice : &tail_choice)
+            : Batch::TrainingAccess::train_batch_managed(
+                trainer, x, y, selected_path ? &*selected_path : nullptr, managed_options,
+                selection.phase_diagnostics ? &phase.training : nullptr);
         if (selection.phase_diagnostics)
             ++phase.training_calls;
         return value;
@@ -459,6 +481,8 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         digest.scalar(loss);
         digest.checkpoint(trainer.export_checkpoint());
     });
+    if (calibration && selection.operation == "train_step")
+        emit_choice("work", batch, work_choice);
     if (selection.epochs != 0u && (selection.operation.empty() ||
                                    selection.operation == "train_epochs" ||
                                    selection.operation == "time_to_target")) {
@@ -493,6 +517,11 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         const auto validation_loss = [&] {
             if (managed) {
                 const auto selected_path = managed_path_for(validation.first.size());
+                if (calibration)
+                    return Batch::TrainingAccess::loss_batch_calibrated(
+                        trainer, validation.first, validation.second,
+                        selected_path ? &*selected_path : nullptr, managed_options,
+                        *calibration, &validation_choice);
                 return Batch::TrainingAccess::loss_batch_managed(
                     trainer, validation.first, validation.second,
                     selected_path ? &*selected_path : nullptr, managed_options);
@@ -584,6 +613,13 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                   << ',' << final_loss << ',' << selection.dataset_size << ','
                   << selection.target_loss << ','
                   << (selection.target_loss == 0.0 ? "fixed" : (final_loss <= selection.target_loss ? "reached" : "censored")) << '\n';
+        if (calibration) {
+            if (selection.dataset_size >= batch)
+                emit_choice("work", batch, work_choice);
+            if (selection.dataset_size % batch != 0u)
+                emit_choice("tail", selection.dataset_size % batch, tail_choice);
+            emit_choice("validation", validation.first.size(), validation_choice);
+        }
     }
 }
 } // namespace
@@ -639,10 +675,11 @@ int main(int argc, const char* argv[]) {
                 return [&selection, name] { selection.forward_path = name; };
             }));
         parsers.append(make_valued_argument_parser(
-            "", "managed-reverse", "Explicit E8 mode: forward, sample-waves, parameter-waves",
+            "", "managed-reverse", "Explicit E8 mode: forward, sample-waves, parameter-waves, calibrated-m3, calibrated-xeon",
             [&selection](const String& value) -> VoidFunction {
                 const std::string name(value);
-                if (name != "forward" && name != "sample-waves" && name != "parameter-waves")
+                if (name != "forward" && name != "sample-waves" && name != "parameter-waves" &&
+                    name != "calibrated-m3" && name != "calibrated-xeon")
                     throw std::invalid_argument("unknown managed reverse mode");
                 return [&selection, name] { selection.managed_reverse = name; };
             }));
@@ -737,8 +774,12 @@ int main(int argc, const char* argv[]) {
                 (selection.operation != "infer_batch" && selection.operation != "train_step" &&
                  selection.operation != "train_epochs"))
                 throw std::invalid_argument("managed mode requires explicit forward path and fixed work");
-            if (selection.operation == "infer_batch" && selection.managed_reverse != "forward")
-                throw std::invalid_argument("inference requires managed forward mode");
+            const bool calibrated = selection.managed_reverse == "calibrated-m3" ||
+                                    selection.managed_reverse == "calibrated-xeon";
+            if (selection.operation == "infer_batch" && selection.managed_reverse != "forward" && !calibrated)
+                throw std::invalid_argument("inference requires managed forward or calibrated mode");
+            if (calibrated && (selection.forward_path != "candidate" || selection.phase_diagnostics))
+                throw std::invalid_argument("calibrated mode requires candidate forward path and raw timing");
             std::cerr << "managed_reverse," << selection.managed_reverse << '\n'
                       << "configured_workers," << configured_workers << '\n'
                       << "maximum_workers," << ThreadManager::instance().maximum_concurrency() << '\n'
