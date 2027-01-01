@@ -39,8 +39,11 @@ def workload(profile):
             for operation in ("infer_batch", "train_step"):
                 add(shape, batch, operation)
     else:
-        for shape in ("quadrotor", "multidimensional"):
-            add(shape, 64, "train_step")
+        # The M3 screen identified large-batch scaling and stress-model
+        # reverse costs as distinct questions; retain both in diagnostics.
+        for shape, batch in (("quadrotor", 64), ("multidimensional", 64),
+                             ("multidimensional", 256), ("stress", 64)):
+            add(shape, batch, "train_step")
     for shape in ("cartpole", "multidimensional"):
         add(shape, 64, "train_epochs", epochs=5, dataset_size=1024, target_loss=0.0)
         cases[-1]["training_calls"] = 80

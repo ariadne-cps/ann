@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; E8e1 16/18 Actions checks green at E8e2 entry, remaining macOS checks and Codecov pending; E8e2 local matched collector implemented, local smoke and performance qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; E8e corrected benchmark tip 18/18 Actions green, Codecov green; M3 raw screen complete (624/624, bitwise parity); focused phase diagnostics and dispatch qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7338,3 +7338,95 @@ Local smoke, full screen and analysis remain pending. Do not select
 automatic dispatch or claim E8 performance qualification on CI
 alone. Revisit only evidenced common costs; preserve E7 numerical
 and failure contracts and native FP32-before-Metal roadmap.
+
+### E8e3 M3 raw scaling screen and focused diagnostic follow-up (2027-01-01)
+
+Evidence: maintainer-supplied e8-screen.tar.gz, archive SHA-256
+`97c87c9cccf68d6e832c89a9614796f9f241bb80b7a930d86364a6a0e63b9561`.
+Checkout `325cb63831c48bab982f7ba7fcf937f316409d5b`, executable
+SHA-256 `4a4f22dc9cb13c96408314e6ee472fe17c01f66fdc1d869d10bc2c44628512eb`,
+loaded ANN library SHA-256
+`fbeed1b2d617b668b8ed222693c8b7d147e0f25365b1f6358241a5f44ac478e4`.
+Corrected benchmark tip 18/18 Actions green including both sanitizers;
+Codecov project 97.30%, patch unaffected and green. No CI timing.
+
+Manifest marks complete, 624/624 unique completed processes, 208
+case/mode combinations, three rounds and 4,368 positive measured
+trials (seven per process; two additional warmups per process).
+Rechecked trial counts and medians, case/mode identities and
+workload/result/dataset/validation signatures: no mismatch.
+Before/after loaded-library probe identities agree. Host Mac15,13
+M3 MacBook Air, 4P+4E, integrated 10-core GPU Metal 4, 24 GB unified
+memory; AC power and low power mode disabled at both endpoints,
+no recorded thermal/performance warnings. This is not a continuous
+temperature or frequency measurement. Budget ceilings 1/2/4/8/9,
+maximum scheduler workers 8, sample grain 1, candidate E6 forward
+policy. The 9-lane ceiling is not nine physical cores. Campaign
+13:10:40–13:15:29 UTC, about 289 seconds. Same binary/host controls.
+
+Median of three paired serial/candidate time ratios (higher better);
+parentheses indicate min–max across three paired rounds.
+
+| Workload | Mode and lane ceiling | Speedup (range) |
+|---|---|---|
+| Cartpole b16 inference | forward 9 | 0.067 (see manifest for range) |
+| Cartpole b64 inference | forward 2 | 1.033 (1.030–1.220) |
+| Quadrotor b64 inference | forward 2 | 1.515 (0.490–1.523) |
+| Multidimensional b64 inference | forward 4 | 1.623 (1.555–1.710) |
+| Multidimensional b256 inference | forward 4 | 2.578 (1.137–3.919) |
+| Stress b64 inference | forward 4 | 2.168 (1.067–2.289) |
+| Cartpole b64 step | forward 2 | 1.026 (1.023–1.046) |
+| Quadrotor b64 step | forward 2 | 1.095 (1.093–1.107) |
+| Multidimensional b64 step | parameter waves 4 | 1.625 (1.338–1.632) |
+| Multidimensional b256 step | parameter waves 4 | 1.991 (1.967–2.019) |
+| Stress b64 step | parameter waves 4 | 1.206 (1.130–1.337) |
+| Cartpole b64 epochs | forward 2 | 1.070 (0.965–1.216) |
+| Multidimensional b64 epochs | parameter waves 4 | 1.545 (1.543–1.654) |
+
+Single-lane managed controls (38 combinations) have median paired
+speedup approximately 1.0003, range of combination medians
+0.9813–1.0213: no material systematic single-lane penalty observed.
+Across the 40 sample-wave configurations at ceilings above one,
+none wins in all three rounds; median of combination medians 0.725.
+Retain sample waves as diagnostic control, not a production choice
+on this evidence. Parameter waves with four lanes consistently
+win for both Multidimensional step sizes, its epochs, and Stress.
+Eight/nine lanes frequently regress relative to four; do not infer
+core affinity or actual utilization from these results. Small-work
+regressions are substantial (Cartpole b16 inference at nine lanes
+about 15x elapsed time). A serial fallback is essential. Distinguish
+stable wins from variable inference results and modest Cartpole gains.
+
+Memory: Multidimensional b256 step median peak RSS 19.91 MiB serial,
+20.09 MiB parameter waves 4, 25.78 MiB parameter waves 9.
+Stress b64 step 64.17, 64.38 and 86.36 MiB respectively.
+These are whole-process high-water marks, not live scratch
+allocation estimates; pre-timing oracle and allocator reuse can mask
+incremental storage. The existing logical L*P gradient bound remains.
+The evidence does not establish a memory bandwidth or scheduler
+bottleneck by itself.
+
+Decision: E8 demonstrates useful scaling but is not yet a qualified
+automatic dispatch policy. Do not select all available workers,
+reopen E7, or change checked arithmetic. The small-block overhead,
+ordered reduction cost and stress-model scaling require diagnostic
+separation. Extend the existing phases profile by adding
+Multidimensional b256 and Stress b64 step cases to its two prior
+step and two epoch workloads. Run 1/2/4/8 lane ceilings, grain 1,
+three rounds, separate from raw timing. Compare forward, loss,
+reverse (including reduction and scheduling), optimizer and
+validation totals; this instrumentation does not split reverse
+production from reduction. If warranted, follow with a focused raw
+grain sensitivity campaign (e.g. grain 4/8) and/or narrowly scoped
+reverse diagnostic; no speculative alternate implementation or
+universal threshold. The raw screen remains valid at its original
+checkout. This follow-up changes only the collector and design
+record, not the engine or dependencies. Local diagnostic execution
+and cross-host production policy qualification remain pending.
+
+```sh
+git pull --ff-only
+cmake --build build-release --target benchmark_engine --parallel
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-phases-focused --profile phases --lanes 1,2,4,8 --rounds 3 --conditions "AC power; low power mode off"
+tar -czf e8-phases-focused.tar.gz -C results e8-phases-focused
+```
