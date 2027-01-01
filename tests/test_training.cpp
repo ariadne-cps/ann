@@ -924,7 +924,7 @@ class TestTraining : public Testing::ContextFixture {
 
     void test_managed_dispatch_screen_calibration() {
         namespace Batch = Ariadne::NeuralCpu::Detail;
-        const auto check = [](const Batch::ManagedDispatchCalibration& calibration,
+        const auto check = [this](const Batch::ManagedDispatchCalibration& calibration,
                               bool training, std::size_t samples, std::size_t parameters,
                               std::size_t available_lanes, std::size_t expected_lanes,
                               Batch::BatchReversePath expected_reverse) {
