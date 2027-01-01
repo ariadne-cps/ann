@@ -123,6 +123,67 @@ std::vector<double> parameter_gradient_with_reusable_trace(
 /** @brief Explicit experimental reverse traversal, never automatic dispatch. */
 enum class BatchReversePath { Serial, OrderedSampleWaves, OrderedParameterWaves };
 
+/** @brief A provisional, explicitly selected work-size calibration.
+ *  These are data from reference hosts, not CPU/ISA identification.
+ *  A caller must not infer the calibration solely from architecture
+ *  or scheduler worker count. No production dispatch selects it yet.
+ */
+struct ManagedDispatchThreshold {
+    std::size_t minimum_samples;
+    std::size_t minimum_parameters;
+    std::size_t lanes;
+};
+
+struct ManagedDispatchCalibration {
+    ManagedDispatchThreshold inference_small;
+    ManagedDispatchThreshold inference_large;
+    ManagedDispatchThreshold training;
+};
+
+/** @brief Reference-host screening candidates, not qualified defaults.
+ *  Thresholds are deliberately rounded, conservative and depend on
+ *  work dimensions, never on a named network or optimizer.
+ */
+inline constexpr ManagedDispatchCalibration m3_screen_calibration{
+    {64u, 100000u, 4u}, {64u, 100000u, 4u}, {64u, 100000u, 4u}};
+inline constexpr ManagedDispatchCalibration xeon_screen_calibration{
+    {64u, 4000u, 4u}, {64u, 100000u, 8u}, {256u, 100000u, 8u}};
+
+struct ManagedDispatchChoice {
+    std::size_t lanes = 1u;
+    BatchReversePath reverse_path = BatchReversePath::Serial;
+};
+
+/** @brief Pure, allocation-free candidate selection for later integration.
+ *  available_lanes includes the caller and is only an admission ceiling,
+ *  not a reservation. The actual operation must still acquire shared
+ *  permits using the existing plan. Use a smaller calibrated inference
+ *  tier if possible; otherwise retain serial. Training has one
+ *  conservative tier and must not silently use an unmeasured partial
+ *  budget merely because it is available at selection time.
+ *  @note The existing plan may still admit fewer lanes at execution.
+ *  No arithmetic, dependency, scheduler or production API changes.
+ */
+inline ManagedDispatchChoice select_managed_dispatch(
+    const ManagedDispatchCalibration& calibration, bool training,
+    std::size_t samples, std::size_t parameters, std::size_t available_lanes) noexcept {
+    const auto eligible = [&](const ManagedDispatchThreshold& threshold) {
+        return threshold.lanes > 1u && threshold.lanes <= available_lanes &&
+            threshold.lanes <= samples && samples >= threshold.minimum_samples &&
+            parameters >= threshold.minimum_parameters;
+    };
+    if (training) {
+        if (eligible(calibration.training))
+            return {calibration.training.lanes, BatchReversePath::OrderedParameterWaves};
+    } else {
+        if (eligible(calibration.inference_large))
+            return {calibration.inference_large.lanes, BatchReversePath::Serial};
+        if (eligible(calibration.inference_small))
+            return {calibration.inference_small.lanes, BatchReversePath::Serial};
+    }
+    return {};
+}
+
 /** @brief Borrowed synchronous managed execution configuration.
  *  No scheduler, budget or path is retained in a training session.
  *  The caller keeps scheduler configuration stable and shares permits

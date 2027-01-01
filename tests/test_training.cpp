@@ -922,6 +922,56 @@ class TestTraining : public Testing::ContextFixture {
                 spawn_budget, trace_storage, static_cast<Batch::BatchReversePath>(-1)));
     }
 
+    void test_managed_dispatch_screen_calibration() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        const auto check = [](const Batch::ManagedDispatchCalibration& calibration,
+                              bool training, std::size_t samples, std::size_t parameters,
+                              std::size_t available_lanes, std::size_t expected_lanes,
+                              Batch::BatchReversePath expected_reverse) {
+            const auto selected = Batch::select_managed_dispatch(
+                calibration, training, samples, parameters, available_lanes);
+            ARIADNE_TESTING_EXPECT_EQUAL(selected.lanes, expected_lanes);
+            ARIADNE_TESTING_PROVE(selected.reverse_path == expected_reverse);
+        };
+        const auto serial = Batch::BatchReversePath::Serial;
+        const auto waves = Batch::BatchReversePath::OrderedParameterWaves;
+        const auto& m3 = Batch::m3_screen_calibration;
+        const auto& xeon = Batch::xeon_screen_calibration;
+        for (const auto* calibration: {&m3, &xeon}) {
+            for (bool training: {false, true}) {
+                check(*calibration, training, 0u, 100000u, 21u, 1u, serial);
+                check(*calibration, training, 1u, 100000u, 21u, 1u, serial);
+                check(*calibration, training, 256u, 100000u, 0u, 1u, serial);
+                check(*calibration, training, 256u, 100000u, 1u, 1u, serial);
+            }
+        }
+        check(m3, false, 63u, 100000u, 9u, 1u, serial);
+        check(m3, false, 64u, 99999u, 9u, 1u, serial);
+        check(m3, false, 64u, 100000u, 3u, 1u, serial);
+        check(m3, false, 64u, 100000u, 9u, 4u, serial);
+        check(m3, true, 63u, 100000u, 9u, 1u, serial);
+        check(m3, true, 64u, 99999u, 9u, 1u, serial);
+        check(m3, true, 64u, 100000u, 3u, 1u, serial);
+        check(m3, true, 64u, 100000u, 4u, 4u, waves);
+        check(xeon, false, 63u, 4000u, 21u, 1u, serial);
+        check(xeon, false, 64u, 3999u, 21u, 1u, serial);
+        check(xeon, false, 64u, 4000u, 21u, 4u, serial);
+        check(xeon, false, 64u, 99999u, 21u, 4u, serial);
+        check(xeon, false, 64u, 100000u, 7u, 4u, serial);
+        check(xeon, false, 64u, 100000u, 21u, 8u, serial);
+        check(xeon, true, 64u, 566800u, 21u, 1u, serial);
+        check(xeon, true, 255u, 100000u, 21u, 1u, serial);
+        check(xeon, true, 256u, 99999u, 21u, 1u, serial);
+        check(xeon, true, 256u, 100000u, 7u, 1u, serial);
+        check(xeon, true, 256u, 100000u, 21u, 8u, waves);
+        // Eligibility is also constrained by independent sample count,
+        // even for a hypothetical calibration with a very small grain.
+        const Batch::ManagedDispatchCalibration small{
+            {1u, 1u, 4u}, {1u, 1u, 8u}, {1u, 1u, 8u}};
+        check(small, false, 2u, 100000u, 21u, 1u, serial);
+        check(small, true, 4u, 100000u, 21u, 1u, serial);
+    }
+
     void test_managed_training_transaction() {
         namespace Batch = Ariadne::NeuralCpu::Detail;
         using Rows = std::vector<std::vector<double>>;
@@ -1436,6 +1486,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_parallel_training_trace);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_ordered_parallel_reverse);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_training_transaction);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_dispatch_screen_calibration);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_production_training_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_reusable_training_trace_lifetime);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_multi_epoch_candidate_training);

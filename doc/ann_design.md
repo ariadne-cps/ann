@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 checked SIMD reduction functionally qualified and M3 focused raw retest complete (150/150); conservative dispatch qualification and independent host evidence pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f1 explicit calibration selector implemented, CI pending; actual dispatch qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7690,3 +7690,104 @@ tar -czf e8-x86-screen.tar.gz -C results e8-x86-screen
 Record actual power/governor conditions in the manifest (optional
 --conditions note); do not compare absolute M3 and Xeon timings
 as though they were measurements on the same host.
+
+### E8f1 Xeon raw screen and conservative dispatch selector (2027-01-01)
+
+Maintainer archive e8-x86-screen.tar.gz SHA-256
+`6b90f8f2f2eb2f4c7932a24fe7d0e51ba64a07e5630a01de4cc2702914842db6`.
+Checkout `bc427d4f6b8f73fd6d9ad4e9bbd285b0170bbdc9`, executable
+`6d62a5192d3e2d400f45342a08dc78423cfee0ea990aec3b30de977611915068`,
+loaded ANN library
+`52383e9e6a0118b97a570ebe370d89bd53c5c85ee5259db2aa904c3826b26607`.
+All 18 Actions checks at this tip green, both Codecov statuses green
+(project 97.35%, patch unaffected). Linux x86-64, GCC 13.3.0,
+Xeon W-2155 (10 physical cores/20 logical CPUs), Quadro P1000
+present but unused by CPU benchmark. Governor schedutil at both
+endpoints, power supply field empty; no continuous frequency,
+temperature or power telemetry. 904.8 s (15 min 5 s).
+
+Archive rechecked: 738/738 unique completed processes, 246
+case/mode combinations, 18 workloads, three rounds, 5166 positive
+raw timings (seven per process) and two warmups per process. Raw
+logs match manifest trial vectors, medians/min/max/MAD/p95 and CSV
+worker ceilings. Rechecked within-host workload/result/dataset
+digests and per-case validation identity across modes and rounds,
+paired speedup ratios and matching loader probes. No numerical
+mismatch within the Xeon campaign. Do not compare bitwise
+fingerprints between architectures as a requirement. Lane ceilings
+1/2/4/8/16/21 with maximum 20 workers; 21 is not a physical core
+count. Candidate forward policy, grain 1, same-host serial control.
+
+Selected Xeon median paired speedups (min-max across three rounds):
+
+| Work | Mode and lane ceiling | Speedup (range) |
+|---|---|---|
+| Pendulum B7 inference | forward 2 | 1.136 (1.086-1.163) |
+| Cartpole B64 inference | forward 4 | 1.207 (1.111-1.220) |
+| Quadrotor B64 inference | forward 4 | 1.359 (1.315-1.400) |
+| Multidimensional B64 inference | forward 8 | 1.217 (1.078-1.434) |
+| Multidimensional B256 inference | forward 8 | 2.168 (1.917-2.405) |
+| Stress B64 inference | forward 8 | 1.334 (1.321-1.383) |
+| Quadrotor B64 step | parameter waves 4 | 1.165 (1.114-1.212) |
+| Multidimensional B64 step | parameter waves 8 | 1.318 (1.027-1.433) |
+| Multidimensional B256 step | parameter waves 8 | 1.299 (1.122-1.313) |
+| Stress B64 step | forward 8 | 1.130 (1.021-1.193) |
+
+Unlike the M3 results, neither multi-epoch B64 workload has a
+parallel configuration faster in all three rounds; even median
+speedups at all ceilings above one are below unity. Multidimensional
+B64 parameter waves at eight lanes: step 1.318, epochs 0.77.
+Its forward-only epochs at eight lanes 0.92. Cartpole epoch
+forward four lanes 0.72. No sample-wave configuration above one
+lane has a stable win on Xeon. Do not assume a single-step win
+extends to sustained training. Multidimensional B256 single-lane
+managed controls already show roughly 16-19% higher median paired
+speedup than serial, and Stress B64 about 11%, so not all
+cross-mode differences can be attributed causally to parallelism.
+At 16/21 lanes performance usually deteriorates; no need to use
+the entire pool. No new common-kernel optimization justified
+from these data alone.
+
+Implement a pure private selection candidate, with explicitly
+supplied work-size calibration, not CPU identification by ISA,
+network name, or number of logical workers. This first increment
+does not route any computation yet. Inference and training are
+independently selected; training reverse is either serial or
+ordered parameter waves, using the existing implementation.
+Calibrations are provisional rounded screening boundaries:
+
+| Reference calibration | Inference | Training |
+|---|---|---|
+| M3 | B>=64, P>=100000: 4 lanes | B>=64, P>=100000: parameter waves, 4 lanes |
+| Xeon | B>=64, P>=4000: 4 lanes; B>=64, P>=100000: prefer 8 lanes | B>=256, P>=100000: parameter waves, 8 lanes |
+
+B is sample count and P total parameter count (including biases).
+These are initial testable rules, not measured crossover values.
+The M3 small/medium forward wins are deliberately omitted because
+small-work gains are modest or variable. Xeon B64 training remains
+serial despite some single-step gains, since sustained performance
+is poor. Xeon B256 training has not been measured across epochs,
+so the candidate is not yet a production default even there.
+Insufficient budget falls back to a smaller calibrated inference
+tier or serial. Training uses serial if its calibrated ceiling
+cannot be met at selection; a later admission race may still
+reduce actual lanes, with existing checked fallback. No new
+persistent state, clocks, online learning, pool or numerical
+algorithm. Tests exercise boundary dimensions, zero/insufficient
+budget, independent inference/training choice and fallback. Both
+calibrations are exercised on every host in tests. CI pending.
+
+Next E8f2: wire this pure selector to explicit benchmark access
+for actual inference, training and validation transactions, including
+the real serial producer on fallback; retain explicit serial and
+wave controls. Report chosen ceiling/path separately from actual
+admission. Add a held-out B256 multi-epoch workload to test sustained
+Xeon training, and mixed/odd shape cases where useful. Qualify
+selected-vs-serial and explicit controls locally on both reference
+hosts, including smaller budgets and exhausted permits. No need
+to repeat broad screening or diagnostics. If a candidate rule
+regresses materially, narrow it; do not tune for absolute best-of-grid.
+Do not automatically equate reference profiles with ARM/x86 ISA
+or scheduler maximum; the final default and configuration contract
+remain to be decided after validation. No public dispatch activation,
+new dependency, benchmark timing in CI or E9 start.
