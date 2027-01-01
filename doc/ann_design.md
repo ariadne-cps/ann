@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f2a functionally qualified and coverage recovered; E8f2b calibrated benchmark and held-out workload collector implemented, CI/local qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f2a functionally qualified and coverage recovered; E8f2b qualified functionally and both reference dispatch campaigns complete (684/684); E8f3a narrow Xeon calibration, focused retest pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7887,3 +7887,100 @@ python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e
 python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-dispatch-xeon --profile dispatch --calibration xeon --lanes 1,2,4,8 --rounds 3
 tar -czf e8-dispatch-xeon.tar.gz -C results e8-dispatch-xeon
 ```
+
+### E8f3a calibrated dispatch evidence and conservative Xeon narrowing (2027-01-01)
+
+Both maintainer archives are from checkout
+`f66a3b6aa9cb1b03c0e269abc888a8feb72ce347` (18/18 Actions checks
+green including sanitizers, Codecov project 97.42%, patch 100%).
+Archive SHA-256:
+- M3: `6666deed53721a42d2e1c600071bcb8c7b71c94d634e66ed1670e8c20a848312`.
+- Xeon: `8c798472a46a9d92d344005c867a98666fc6dbb95418be9b9bcfb6330f6fcb36`.
+
+M3 executable `0f32f8767e6e11516b9b52012d91b3573fc9874d538518835d6778bf9e7614d2`,
+loaded ANN library `ab18353279be617dd4e7f62965ec546ff2f1aac606084f2e1eb3c6a35f657e54`.
+Xeon executable `8cd1c86c341dbda282c63de3ce60024bd7034c697dabb6ef482e5d9af70b77bd`,
+loaded ANN library `13a3fe47e6ce04912843586a09b5f62d8fdc90f39f8d1ae5437e76f0e4bdf6`.
+Loader probes before/after agree on each host. Each archive contains
+342 unique completed processes, 114 case/mode combinations, 14 cases,
+3 rounds, 2394 positive raw measurements and 684 warmups. Independent
+checks of all raw vectors, median/min/max/MAD/p95, CSV ceilings,
+result/workload/dataset fingerprints, validation results, paired
+speedups and all reported dispatch choices against original thresholds
+passed. Within-host bitwise parity, not a cross-architecture bitwise
+requirement. M3 Mac15,13, 4P+4E, integrated 10-core Metal 4 GPU,
+24 GB, AC power and low power mode disabled, no recorded warnings
+at endpoints; duration 335.6 s. Xeon W-2155, 10 cores/20 logical
+CPUs, schedutil before/after, duration 682.7 s. No continuous
+frequency or thermal measurements. Both use caller-inclusive
+ceilings 1/2/4/8 and grain 1.
+
+Median paired speedups vs contemporaneous serial (M3 selected
+ceiling 4; Xeon requested ceiling 8 except column as indicated):
+
+| Workload | M3 L4 | Xeon L4 | Xeon L8 |
+|---|---:|---:|---:|
+| Pendulum B1 inference | 0.941 | 0.977 | 0.957 |
+| Cartpole B64 inference | 1.007 | 1.154 | 0.973 |
+| Quadrotor B64 inference | 1.007 | 1.248 | 1.198 |
+| Multidimensional B65 inference | 3.589 | 2.407 | 4.160 |
+| Multidimensional B256 inference | 2.803 | 1.525 | 2.106 |
+| Stress B64 inference | 2.072 | 0.932 | 1.194 |
+| Cartpole B16 step | 0.992 | 1.046 | 1.049 |
+| Multidimensional B65 step | 2.146 | 0.996 | 0.990 |
+| Multidimensional B256 step | 2.191 | 1.005 | 1.043 |
+| Stress B64 step | 1.485 | 1.010 | 1.017 |
+| Cartpole B64 epochs | 0.981 | 0.940 | 0.967 |
+| Multidimensional B64 epochs | 1.773 | 0.975 | 0.977 |
+| Multidimensional B65 epochs | 1.978 | 1.002 | 0.973 |
+| Multidimensional B256 epochs | 2.119 | 0.980 | 0.991 |
+
+M3 policy is retained unchanged as an explicit reference calibration.
+All nine selected parallel work cases at L4 improve in all three
+rounds (inference B65/B256/Stress, steps B65/B256/Stress and
+multidimensional epochs B64/B65/B256).
+B65 inference uses sample-major, not packed, and its large speedup
+cannot be generalized to even batches. B65 epochs correctly select
+parameter waves for full batches and serial for the 49-row tail.
+The B1 fallback has measurable relative overhead (median about 6%,
+absolute tens of ns); preserve production serial path and do not
+force calibration on tiny operations without considering this.
+At requested 8 the M3 still selects 4, but extra configured
+workers may change scheduling/conditions; measured speedups
+are not proof of actual occupancy.
+
+Xeon eight-lane B256 training is not justified: step 1.043
+(1.017-1.077), epochs 0.991 (0.960-0.992), no sustained gain.
+Explicit four-lane parameter waves at B256 epochs are promising
+1.669 (1.619-1.685) but regress at B256 step (0.817 median).
+Do not replace the eight-lane tier with a four-lane tier on this
+conflicting evidence. Disable the training tier of the Xeon
+reference calibration, leaving explicit modes available.
+Validation loss remains independently eligible for inference.
+Cartpole inference at L4 is unstable (0.863-1.279), and at
+requested L8 median 0.973 (0.648-1.102). Raise the lower inference
+parameter threshold from 4000 to 30000 to exclude Cartpole while
+retaining Quadrotor. This rounded threshold is a conservative
+candidate, not an experimentally located crossover. Keep the
+large inference tier (8 lanes) and smaller-budget 4-lane fallback:
+the latter is beneficial for multidimensional, but Stress L4
+0.932 (0.921-1.018) is a residual risk. Do not invent further
+shape-specific thresholds from one case. Qualify the narrowed
+policy on a focused Xeon retest before deciding default/profile
+configuration. No kernel optimization, new algorithm, dependency,
+production dispatch activation or CI timing. Update independent
+collector verifier and functional threshold tests with the policy.
+
+Focused local retest (Xeon only; M3 unchanged):
+
+```sh
+git pull --ff-only
+cmake --build build-release --target benchmark_engine --parallel
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-dispatch-xeon-narrow --profile dispatch --calibration xeon --case cartpole-b64-infer_batch --case quadrotor-b64-infer_batch --case stress-b64-infer_batch --case cartpole-b64-train_epochs --case multidimensional-b256-train_step --case multidimensional-b256-train_epochs --lanes 1,4,8 --rounds 3
+tar -czf e8-dispatch-xeon-narrow.tar.gz -C results e8-dispatch-xeon-narrow
+```
+
+E8 remains open for final qualification and the explicit production
+configuration contract. Avoid repeating the complete M3 or Xeon
+campaign, chasing the best of every grid or forcing parallel training
+where there is no robust advantage.

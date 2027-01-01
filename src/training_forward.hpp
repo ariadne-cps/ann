@@ -146,8 +146,11 @@ struct ManagedDispatchCalibration {
  */
 inline constexpr ManagedDispatchCalibration m3_screen_calibration{
     {64u, 100000u, 4u}, {64u, 100000u, 4u}, {64u, 100000u, 4u}};
+// E8f3a: the sustained B256 retest does not support the original
+// eight-lane training tier. Keep explicit wave modes for experiments.
+// Exclude the unstable small inference crossover from this calibration.
 inline constexpr ManagedDispatchCalibration xeon_screen_calibration{
-    {64u, 4000u, 4u}, {64u, 100000u, 8u}, {256u, 100000u, 8u}};
+    {64u, 30000u, 4u}, {64u, 100000u, 8u}, {256u, 100000u, 1u}};
 
 struct ManagedDispatchChoice {
     std::size_t lanes = 1u;

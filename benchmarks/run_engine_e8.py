@@ -142,14 +142,14 @@ def mode_key(mode, lanes):
 
 
 def expected_dispatch(calibration, training, rows, parameters, lanes):
-    # Independent verifier of the provisional E8f1 calibration contract.
+    # Independent verifier of the E8f3a reference calibration contract.
     if calibration == "m3":
         selected = 4 if rows >= 64 and parameters >= 100000 and lanes >= 4 else 1
     elif training:
-        selected = 8 if rows >= 256 and parameters >= 100000 and lanes >= 8 else 1
+        selected = 1
     elif rows >= 64 and parameters >= 100000 and lanes >= 8:
         selected = 8
-    elif rows >= 64 and parameters >= 4000 and lanes >= 4:
+    elif rows >= 64 and parameters >= 30000 and lanes >= 4:
         selected = 4
     else:
         selected = 1

@@ -954,9 +954,10 @@ class TestTraining : public Testing::ContextFixture {
         check(m3, true, 64u, 99999u, 9u, 1u, serial);
         check(m3, true, 64u, 100000u, 3u, 1u, serial);
         check(m3, true, 64u, 100000u, 4u, 4u, waves);
-        check(xeon, false, 63u, 4000u, 21u, 1u, serial);
-        check(xeon, false, 64u, 3999u, 21u, 1u, serial);
-        check(xeon, false, 64u, 4000u, 21u, 4u, serial);
+        check(xeon, false, 63u, 30000u, 21u, 1u, serial);
+        check(xeon, false, 64u, 29999u, 21u, 1u, serial);
+        check(xeon, false, 64u, 4000u, 21u, 1u, serial);
+        check(xeon, false, 64u, 30000u, 21u, 4u, serial);
         check(xeon, false, 64u, 99999u, 21u, 4u, serial);
         check(xeon, false, 64u, 100000u, 7u, 4u, serial);
         check(xeon, false, 64u, 100000u, 21u, 8u, serial);
@@ -964,7 +965,8 @@ class TestTraining : public Testing::ContextFixture {
         check(xeon, true, 255u, 100000u, 21u, 1u, serial);
         check(xeon, true, 256u, 99999u, 21u, 1u, serial);
         check(xeon, true, 256u, 100000u, 7u, 1u, serial);
-        check(xeon, true, 256u, 100000u, 21u, 8u, waves);
+        check(xeon, true, 256u, 100000u, 21u, 1u, serial);
+        check(xeon, true, 4096u, 566800u, 21u, 1u, serial);
         // Eligibility is also constrained by independent sample count,
         // even for a hypothetical calibration with a very small grain.
         const Batch::ManagedDispatchCalibration small{
