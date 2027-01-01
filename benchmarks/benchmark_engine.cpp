@@ -36,6 +36,7 @@
 #include <iostream>
 #include <iomanip>
 #include <limits>
+#include <optional>
 #if defined(__unix__) || defined(__APPLE__)
 #include <sys/resource.h>
 #endif
@@ -51,6 +52,7 @@
 #include "ann/sha256.hpp"
 #include "ariadne-benchmarking.hpp"
 #include "threading/thread_manager.hpp"
+#include "threading/concurrency_budget.hpp"
 #include "threading/threading_command_line_interface.hpp"
 
 namespace {
@@ -124,6 +126,9 @@ struct Options {
     std::string operation;
     std::string forward_path;
     unsigned panel_rows = 16u;
+    std::string managed_reverse;
+    unsigned lane_limit = 1u;
+    unsigned block_rows = 1u;
     bool phase_diagnostics = false;
     bool raw_samples = false;
     bool result_digest = false;
@@ -211,6 +216,33 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
             std::cerr << "result_sha256," << operation << ',' << digest.finish() << '\n';
         }
     };
+    // Explicit managed measurements borrow the existing scheduler. The
+    // Runner itself still has one caller: it never adds another worker pool.
+    const bool managed = !selection.managed_reverse.empty();
+    auto& scheduler = ThreadManager::instance();
+    const auto worker_limit = std::min<std::size_t>(
+        selection.lane_limit - 1u, scheduler.concurrency());
+    ConcurrencyBudget spawn_budget(worker_limit);
+    const auto reverse_path = selection.managed_reverse == "sample-waves"
+        ? Batch::BatchReversePath::OrderedSampleWaves
+        : selection.managed_reverse == "parameter-waves"
+            ? Batch::BatchReversePath::OrderedParameterWaves
+            : Batch::BatchReversePath::Serial;
+    const Batch::ManagedBatchTraining managed_options{
+        scheduler, selection.block_rows, selection.lane_limit, spawn_budget, reverse_path};
+    const auto managed_path_for = [&](std::size_t rows) -> std::optional<Batch::BatchTrainingPath> {
+        if (selection.forward_path == "candidate") {
+            const auto panel = Batch::candidate_packed_panel_rows(initial.network(), rows);
+            if (panel != 0u)
+                return Batch::BatchTrainingPath{Batch::BatchAffinePath::PackedPair, panel};
+        } else if (selection.forward_path == "packed-pair" || selection.forward_path == "direct") {
+            return Batch::BatchTrainingPath{
+                selection.forward_path == "packed-pair" ? Batch::BatchAffinePath::PackedPair
+                                                        : Batch::BatchAffinePath::Direct,
+                selection.panel_rows};
+        }
+        return std::nullopt;
+    };
     NeuralExecutionSession execution(initial);
     NeuralOptimizerOptions options;
     options.kind = NeuralOptimizerKind::AdamW;
@@ -228,6 +260,8 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
             prepare();
         }, work, [&] {
             verify();
+            if (managed && spawn_budget.available() != worker_limit)
+                throw std::runtime_error("managed operation leaked spawn permits");
             if (selection.phase_diagnostics)
                 phase_samples.push_back(phase);
         });
@@ -236,7 +270,8 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                   << ',' << batch << ',' << selection.seed << ',' << operation << ','
                   << statistics.median << ',' << statistics.minimum << ','
                   << statistics.maximum << ',' << statistics.mad << ',' << statistics.p95
-                  << ',' << statistics.count << ',' << runner.warmups() << ",1\n";
+                  << ',' << statistics.count << ',' << runner.warmups() << ','
+                  << (managed ? worker_limit + 1u : 1u) << '\n';
         if (selection.raw_samples) {
             for (std::size_t i = 0; i < times.size(); ++i)
                 std::cerr << "raw_sample," << operation << ',' << i << ','
@@ -277,7 +312,17 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         reference_predictions = Batch::infer_batch_sample_major(initial, inputs);
     std::vector<std::vector<double>> result;
     report("infer_batch", [&] {
-               if (selection.forward_path == "candidate")
+               if (managed) {
+                   const auto selected_path = managed_path_for(inputs.size());
+                   if (selected_path)
+                       result = Batch::infer_batch_parallel_with_path(
+                           initial, inputs, selected_path->affine, selected_path->panel_rows,
+                           scheduler, selection.block_rows, selection.lane_limit, spawn_budget);
+                   else
+                       result = Batch::infer_batch_parallel_sample_major(
+                           initial, inputs, scheduler, selection.block_rows,
+                           selection.lane_limit, spawn_budget);
+               } else if (selection.forward_path == "candidate")
                    result = execution.infer_batch(inputs);
                else if (experimental)
                    result = Batch::infer_batch_with_path(initial, inputs, path, selection.panel_rows);
@@ -352,8 +397,19 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
         reference_first = checkpoint.first_moment;
         reference_second = checkpoint.second_moment;
     }
+    const auto managed_train = [&](const auto& x, const auto& y) {
+        const auto selected_path = managed_path_for(x.size());
+        const auto value = Batch::TrainingAccess::train_batch_managed(
+            trainer, x, y, selected_path ? &*selected_path : nullptr, managed_options,
+            selection.phase_diagnostics ? &phase.training : nullptr);
+        if (selection.phase_diagnostics)
+            ++phase.training_calls;
+        return value;
+    };
     report("train_step", [&] {
-               if (selection.phase_diagnostics) {
+               if (managed)
+                   loss = managed_train(inputs, targets);
+               else if (selection.phase_diagnostics) {
                    loss = Batch::TrainingAccess::train_batch_diagnostic(
                        trainer, inputs, targets, selection.forward_path == "candidate", phase.training);
                    ++phase.training_calls;
@@ -416,6 +472,12 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                       << Batch::candidate_packed_panel_rows(
                              initial.network(), validation.first.size()) << '\n';
         const auto validation_loss = [&] {
+            if (managed) {
+                const auto selected_path = managed_path_for(validation.first.size());
+                return Batch::TrainingAccess::loss_batch_managed(
+                    trainer, validation.first, validation.second,
+                    selected_path ? &*selected_path : nullptr, managed_options);
+            }
             return selection.forward_path == "e5"
                 ? Batch::TrainingAccess::loss_batch_sample_major(
                       trainer, validation.first, validation.second)
@@ -440,7 +502,9 @@ void run(const Shape& shape, std::size_t batch, const Bench::Runner& runner,
                     const auto last = static_cast<Difference>(end);
                     const std::vector<std::vector<double>> x(training.first.begin() + first, training.first.begin() + last);
                     const std::vector<std::vector<double>> y(training.second.begin() + first, training.second.begin() + last);
-                    if (selection.phase_diagnostics) {
+                    if (managed)
+                        (void)managed_train(x, y);
+                    else if (selection.phase_diagnostics) {
                         (void)Batch::TrainingAccess::train_batch_diagnostic(
                             trainer, x, y, selection.forward_path == "candidate", phase.training);
                         ++phase.training_calls;
@@ -556,6 +620,30 @@ int main(int argc, const char* argv[]) {
                 return [&selection, name] { selection.forward_path = name; };
             }));
         parsers.append(make_valued_argument_parser(
+            "", "managed-reverse", "Explicit E8 mode: forward, sample-waves, parameter-waves",
+            [&selection](const String& value) -> VoidFunction {
+                const std::string name(value);
+                if (name != "forward" && name != "sample-waves" && name != "parameter-waves")
+                    throw std::invalid_argument("unknown managed reverse mode");
+                return [&selection, name] { selection.managed_reverse = name; };
+            }));
+        parsers.append(make_valued_argument_parser(
+            "", "lane-limit", "E8 caller-inclusive lane limit (1..4096)",
+            [&selection](const String& value) -> VoidFunction {
+                const auto n = Bench::parse_unsigned<unsigned>(value);
+                if (n == 0u || n > 4096u)
+                    throw std::invalid_argument("lane limit out of range");
+                return [&selection, n] { selection.lane_limit = n; };
+            }));
+        parsers.append(make_valued_argument_parser(
+            "", "block-rows", "E8 sample grain (1..4096)",
+            [&selection](const String& value) -> VoidFunction {
+                const auto n = Bench::parse_unsigned<unsigned>(value);
+                if (n == 0u || n > 4096u)
+                    throw std::invalid_argument("block row grain out of range");
+                return [&selection, n] { selection.block_rows = n; };
+            }));
+        parsers.append(make_valued_argument_parser(
             "", "hidden-activation", "Homogeneous hidden activation (default tanh)",
             [&selection](const String& value) -> VoidFunction {
                 const std::string name(value);
@@ -616,8 +704,27 @@ int main(int argc, const char* argv[]) {
         cli.add(CommandLineContribution("ann-engine-benchmark", parsers));
         if (!cli.acquire(argc, argv))
             return 0;
-        if (ThreadManager::instance().concurrency() != 0u)
-            throw std::invalid_argument("Sequential baseline: use --concurrency 0");
+        const auto configured_workers = ThreadManager::instance().concurrency();
+        if (selection.managed_reverse.empty()) {
+            if (configured_workers != 0u)
+                throw std::invalid_argument("Sequential baseline: use --concurrency 0");
+            if (selection.lane_limit != 1u || selection.block_rows != 1u)
+                throw std::invalid_argument("lane and grain controls require a managed mode");
+        } else {
+            if (selection.forward_path.empty() ||
+                (selection.operation != "infer_batch" && selection.operation != "train_step" &&
+                 selection.operation != "train_epochs"))
+                throw std::invalid_argument("managed mode requires explicit forward path and fixed work");
+            if (selection.operation == "infer_batch" && selection.managed_reverse != "forward")
+                throw std::invalid_argument("inference requires managed forward mode");
+            std::cerr << "managed_reverse," << selection.managed_reverse << '\n'
+                      << "configured_workers," << configured_workers << '\n'
+                      << "maximum_workers," << ThreadManager::instance().maximum_concurrency() << '\n'
+                      << "lane_limit," << selection.lane_limit << '\n'
+                      << "block_rows," << selection.block_rows << '\n'
+                      << "spawn_budget," << std::min<std::size_t>(
+                             selection.lane_limit - 1u, configured_workers) << '\n';
+        }
         if (!selection.forward_path.empty()) {
             const bool fixed_operation =
                 selection.operation == "infer_batch" || selection.operation == "train_step";

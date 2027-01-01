@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8c1 functional CI green; E8c2 17/18 checks green at E8d start, remaining coverage pending; E8d explicit managed transaction candidate implemented, CI and performance qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green (18/18 at E8d corrected tip, both Codecov statuses green); E8e1 explicit managed engine benchmark CLI implemented, compilation CI pending; local collection and performance qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7220,3 +7220,54 @@ parameter waves, plus managed inference and loss. Report actual
 worker configuration, budget, numerical/checkpoint parity, phase
 times and memory evidence. No CI timing or automatic production
 dispatch before measured evidence; keep E8c1 and E8c2 as controls.
+
+### E8e1 matched engine benchmark entry points (2027-01-01)
+
+E8c2 `19f303a4eca661eed9b420335c13441a2a77f8e8` completed all
+18 Actions checks with Codecov project 97.27%, patch 100%.
+E8d's corrected tip `5fa34964df7aa8d4b594238f97ef29eb0d01ad66`
+completed 18/18 including TSan and ASan/UBSan, with Codecov project
+97.30% (+0.02 points as reported), patch 100% (target 97.27%).
+This closes the functional E8d gate within its test scope, not E8.
+
+Extend the existing benchmark_engine executable, not the numerical
+engine or a duplicate harness. Preserve old sequential commands and
+CSV format. Explicit --managed-reverse forward|sample-waves|parameter-waves
+opts into the private E8 candidates with --concurrency (managed worker
+count), --lane-limit (including caller) and --block-rows. The Runner
+still executes a single caller; it does not introduce another pool.
+One shared spawn budget is bounded by the lesser of configured
+workers and lane limit minus one; verify its restoration outside
+each timed trial. Report configured and maximum scheduler workers,
+lane limit, grain and budget. The CSV workers field for E8 denotes
+the caller-inclusive budget ceiling, not the measured active
+parallelism, which can be lower because of grain, pair grouping,
+batch size or runtime admission. Do not equate it with utilization.
+
+Reuse the identical workloads, result digests, checked inference
+and one-step checkpoint oracles, and epoch dataset and validation
+loss. For candidate forward selection recompute the E6 panel
+decision for each batch, including epoch tail and validation;
+explicit e5/direct/packed-pair controls retain their arithmetic.
+Managed epochs use the actual training transaction and read-only
+managed validation. Support optional existing phase diagnostics
+on e5/candidate training, separately from raw uninstrumented trials.
+Require fixed work and one selected operation for managed modes;
+time-to-target remains outside this first E8 measurement envelope.
+No automatic parallel dispatch, CI timings, new dependency or
+changes to the production library. Existing benchmark build CI
+continues to compile the target; this is not a timing run.
+
+Next E8e2: a local collector using the existing source/build identity,
+hardware/GPU/power and result-fingerprint helpers. Compare E7 serial
+production and the three managed modes at matched forward policy,
+with caller-inclusive 1/2/4/8/16 and maximum supported budgets,
+rotated order and repeated trials, including same-path serial
+controls where needed. Separate raw timing from phase instrumentation,
+report RSS and throughput; do not infer actual parallel utilization
+from the budget ceiling. Use the same host for each comparison.
+The current ARM64 reference host is the MacBook Air M3 Mac15,13,
+4P+4E, integrated 10-core GPU Metal 4, 24 GB unified memory, not
+the M2 Ultra. Record observed hardware and energy conditions rather
+than assuming them. No performance claim until maintainer-local
+results; no E9 or automatic dispatch yet.
