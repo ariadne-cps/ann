@@ -692,6 +692,7 @@ bool reverse_batch_ordered_waves(
         ++phase_timings->reverse_wave_batches;
     }
 
+    const auto accumulate = DenseKernel::select_gradient_accumulation(reduced.size());
     for (std::size_t first = 0u; first < inputs.size();) {
         const auto count = std::min(lanes, inputs.size() - first);
         const auto produce_started = split_waves ? Clock::now() : Clock::time_point{};
@@ -710,9 +711,10 @@ bool reverse_batch_ordered_waves(
         // increasing sample order, including across wave boundaries.
         // Never combine partial sums or omit any signed-zero addition.
         const auto reduce_range = [&](std::size_t begin, std::size_t end) {
+            const auto destination = reduced.subspan(begin, end - begin);
             for (std::size_t slot_index = 0u; slot_index < count; ++slot_index)
-                for (std::size_t p = begin; p < end; ++p)
-                    DenseKernel::write_gradient<true>(reduced[p], slots[slot_index].gradient[p]);
+                accumulate(destination, std::span<const double>(slots[slot_index].gradient)
+                                            .subspan(begin, end - begin));
         };
         if (reverse_path == Detail::BatchReversePath::OrderedParameterWaves)
             plan.execute(options.scheduler, reduced.size(), reduce_range);

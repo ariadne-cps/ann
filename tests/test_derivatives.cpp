@@ -198,6 +198,41 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
         ARIADNE_TESTING_EXPECT_EQUAL(recovered.parameter_gradient[1], 3.0);
     }
 
+    void test_checked_gradient_accumulation() {
+        namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
+        const double tiny = std::numeric_limits<double>::denorm_min();
+        const std::vector<double> initial{0.0, -0.0, -0.0, 1e16, -1.0, tiny,
+                                          -tiny, 1.0, -1e16, 2.0, 0.0};
+        const std::vector<double> contributions{-0.0, -0.0, 0.0, 1.0, 1.0, -tiny,
+                                                -tiny, 0.25, 1e16, -3.0, tiny};
+        for (std::size_t width = 0u; width <= initial.size(); ++width) {
+            // Exercise unaligned subranges, vector bodies and every tail.
+            for (std::size_t start = 0u; start + width <= initial.size(); ++start) {
+                auto expected = initial;
+                auto actual = initial;
+                const auto source = std::span<const double>(contributions).subspan(start, width);
+                Kernel::accumulate_gradient_scalar(
+                    std::span<double>(expected).subspan(start, width), source);
+                const auto accumulate = Kernel::select_gradient_accumulation(width);
+                accumulate(std::span<double>(actual).subspan(start, width), source);
+                for (std::size_t p = 0u; p < actual.size(); ++p)
+                    ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual[p]),
+                                                 std::bit_cast<std::uint64_t>(expected[p]));
+            }
+        }
+        // Every independent lane and scalar tail must reject a nonfinite
+        // intermediate even when a later sample would cancel the sum.
+        for (std::size_t failing = 0u; failing < initial.size(); ++failing) {
+            std::vector<double> destination(initial.size(), 0.0);
+            std::vector<double> contribution(initial.size(), 0.0);
+            destination[failing] = std::numeric_limits<double>::max();
+            contribution[failing] = std::numeric_limits<double>::max();
+            const auto accumulate = Kernel::select_gradient_accumulation(destination.size());
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                accumulate(destination, contribution));
+        }
+    }
+
     void test_checked_dense_row_primitives() {
         namespace Kernel = Ariadne::NeuralCpu::DenseKernel;
         const std::vector<double> weights{2.0, -3.0, 4.0};
@@ -1515,6 +1550,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_variable_width_trace_batch_reuse);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_direct_accumulation_rounding_and_failures);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_checked_dense_row_primitives);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_checked_gradient_accumulation);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_portable_reverse_tile_equivalence);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_portable_reverse_tile_overflow);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_neon_reverse_tile);

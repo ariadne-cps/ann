@@ -998,13 +998,15 @@ class TestTraining : public Testing::ContextFixture {
                                 const auto expected = Batch::TrainingAccess::train_batch_sample_major(
                                     baseline, inputs, targets);
                                 Batch::TrainingPhaseTimings timings;
-                                timings.split_reverse_waves = true;
+                                // Cover coarse-only timing as well as nested diagnostics.
+                                timings.split_reverse_waves = samples != 8u;
                                 const auto actual = Batch::TrainingAccess::train_batch_managed(
                                     candidate, inputs, targets, path, managed, &timings);
                                 ARIADNE_TESTING_EXPECT_EQUAL(bits(actual), bits(expected));
                                 compare_state(candidate.export_checkpoint(), baseline.export_checkpoint());
                                 ARIADNE_TESTING_EXPECT_EQUAL(budget.available(), std::size_t{1});
-                                const bool has_waves = reverse != Batch::BatchReversePath::Serial &&
+                                const bool has_waves = timings.split_reverse_waves &&
+                                    reverse != Batch::BatchReversePath::Serial &&
                                     scheduler.concurrency() != 0u && samples > 1u;
                                 ARIADNE_TESTING_EXPECT_EQUAL(timings.reverse_wave_batches,
                                     has_waves ? std::uint64_t{1} : std::uint64_t{0});

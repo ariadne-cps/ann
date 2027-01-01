@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624) and focused phases (234/234) complete with bitwise parity; optional reverse-wave diagnostics implemented, CI pending; dispatch qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 checked SIMD reduction candidate implemented, CI and local comparison pending; dispatch qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7513,3 +7513,76 @@ cmake --build build-release --target benchmark_engine --parallel
 python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-reverse-split --profile phases --reverse-wave-diagnostics --case multidimensional-b256-train_step --case stress-b64-train_step --case cartpole-b64-train_epochs --lanes 2,4,8 --rounds 2 --conditions "AC power; low power mode off"
 tar -czf e8-reverse-split.tar.gz -C results e8-reverse-split
 ```
+
+### E8e5 M3 reverse split evidence and checked native reduction (2027-01-01)
+
+Maintainer archive e8-reverse-split.tar.gz SHA-256
+`bd3fb3d4f0f6302145dea4a6eb13e4dac27e7f25c01a195586372847d0066da8`.
+Checkout `95a4790cdfe0625a52daa8687909e2e1eb7117d4`; executable
+`bd7269112e0e67041174d718fb9c2bc67d64e97b6d3a09002d044c43cb71de34`,
+ANN library
+`7d868d359fb1f01ac102de1ec184c708102b4d1eea6f035e6c02c023174aab2a`.
+60/60 processes, 420 measured trials, 3 cases, 10 modes each,
+2 rounds, duration 19.4 s. Verified individual phase and reverse-wave
+records against the manifest, nested/top-level nonoverlap, medians,
+per-case result/workload/dataset/validation signatures and loader
+probe equality. Same M3 Mac15,13, AC power and low power mode off
+at endpoints; no recorded thermal/performance warning. Instrumented,
+not raw timing. At entry CI 17/18 successful (Windows ARM Debug
+in progress), both sanitizers green; Codecov project 97.27% (-0.03
+points), patch 95.65% below 97.30% target. Extend the existing
+managed transaction test to exercise coarse timing with waves as
+well as split timing. Do not claim coverage recovery until reported.
+
+Median of two process medians, milliseconds; component medians are
+independent. Four lane ceiling:
+
+| Work | Serial reverse | Sample waves produce / reduce | Parameter waves produce / reduce | Parameter waves setup / total reverse |
+|---|---|---|---|---|
+| Multidimensional B256 | 16.026 | 5.414 / 15.327 | 5.045 / 4.007 | 0.025 / 9.119 |
+| Stress B64 | 16.030 | 7.929 / 15.480 | 8.037 / 4.379 | 0.188 / 12.731 |
+| Cartpole B64 epochs | 11.056 | 15.086 / 10.973 | 10.979 / 11.416 | 0.097 / 22.565 |
+
+At four lanes actual waves per trial are 64, 16 and 1280 respectively.
+At eight lanes the parameter-wave reduce+join intervals become
+4.091, 5.341 and 19.153 ms, with 32, 8 and 640 waves. More lanes
+do not consistently help. Four-lane parameter-wave paired total
+speedups 1.933, 1.376 and 0.639; Cartpole forward-only two lanes
+1.069. Setup is small compared with production/reduction, so scratch
+reuse is not a priority based on this evidence. Scalar caller-side
+reduction takes about 15.3–15.5 ms for the two large cases regardless
+of producer lane count. Reduction with parallel parameter partitions
+remains about 34–44% of total reverse at four lanes. These wall
+intervals include joins; do not identify memory bandwidth or pure
+scheduler overhead from them.
+
+One bounded common optimization is justified before dispatch selection:
+replace the scalar per-parameter loop of BOTH wave reductions by a
+shared checked contribution kernel. The input gradient is already
+rounded and checked. Use the existing unit-coefficient FMA operation
+and finiteness check in independent NEON binary64 pairs or runtime-
+guarded AVX+FMA quads, with scalar tails and fallback, selected once
+per reverse operation. This is the unit-coefficient AXPY family
+(Lawson et al. 1977), with the existing Arm/Intel intrinsic references
+in Doxygen. No horizontal reduction, reassociation, changed rounding,
+new CPU backend, extra memory, change in sample order or omission of
+intermediate overflow checks. No change to fused serial reverse,
+forward, optimizer, worker admission or public dispatch. Different
+independent failure ordering remains permitted. Test selected kernel
+against scalar bitwise across short/unaligned ranges, signed zeros,
+subnormal inputs and overflow in vector and tail positions; existing
+whole-transaction parity and rollback matrix applies to both waves.
+No new tuning thresholds beyond vector width, no extra algorithm
+variant; prior revision is the scalar-wave reference.
+
+E8e5 is an implementation candidate, not an observed speedup.
+Qualify CI/coverage, then use a focused local raw retest on the same
+host (Multidimensional B256/B64 steps, Stress B64 step, Cartpole and
+Multidimensional B64 epochs; 2/4/8 lanes, three rounds). Compare
+against existing screen and use a separate old worktree/build for a
+contemporaneous scalar-wave comparison if necessary before causal
+claims. Retain all other work and arithmetic. Avoid another broad
+diagnostic campaign unless the focused retest reveals a material
+unexplained regression. Proceed next to conservative dispatch policy
+qualification, including other host evidence; no CI timing, no E9
+before E8 gate.

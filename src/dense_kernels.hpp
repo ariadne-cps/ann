@@ -109,6 +109,18 @@ inline void write_gradient(double& destination, double derivative) {
         destination = derivative;
 }
 
+/** @brief Checked addition of one already-rounded gradient contribution.
+ *  Unit-coefficient AXPY specialization (@cite Lawson1977BasicLinearAlgebra).
+ *  The reference uses the original checked FMA with multiplier one.
+ *  Equal-sized nonaliasing spans contain finite binary64 values.
+ *  Each parameter is independent; callers preserve sample order.
+ */
+inline void accumulate_gradient_scalar(std::span<double> destination,
+                                       std::span<const double> contribution) {
+    for (std::size_t p = 0u; p < destination.size(); ++p)
+        write_gradient<true>(destination[p], contribution[p]);
+}
+
 /** @brief Fused row contribution of a rank-one gradient and transposed matvec.
  *
  *  The two operations correspond to the rank-one update and transposed
@@ -259,6 +271,25 @@ inline constexpr bool neon_available = true;
 inline bool neon_all_finite(float64x2_t values) {
     const auto mask = vcaleq_f64(values, vdupq_n_f64(std::numeric_limits<double>::max()));
     return vminvq_u32(vreinterpretq_u32_u64(mask)) != 0u;
+}
+
+/** @brief Checked unit-coefficient AXPY across two independent parameters.
+ *  Uses FMLA and the existing lane finiteness test
+ *  (@cite ArmNeonIntrinsicsReference, @cite Lawson1977BasicLinearAlgebra).
+ *  No horizontal sum; each parameter receives the original FMA.
+ */
+inline void accumulate_gradient_neon(std::span<double> destination,
+                                     std::span<const double> contribution) {
+    const auto one = vdupq_n_f64(1.0);
+    std::size_t offset = 0u;
+    for (; destination.size() - offset >= 2u; offset += 2u) {
+        const auto sums = vfmaq_f64(vld1q_f64(destination.data() + offset),
+                                   one, vld1q_f64(contribution.data() + offset));
+        if (!neon_all_finite(sums))
+            throw std::overflow_error("Non-finite neural arithmetic result");
+        vst1q_f64(destination.data() + offset, sums);
+    }
+    accumulate_gradient_scalar(destination.subspan(offset), contribution.subspan(offset));
 }
 
 /** @brief Two independent output accumulators in AArch64 Advanced SIMD.
@@ -447,6 +478,26 @@ inline bool avx_all_finite(__m256d values) {
     return _mm256_movemask_pd(mask) == 15;
 }
 
+/** @brief Checked unit-coefficient AXPY across four independent parameters.
+ *  Uses the existing runtime-guarded FMA target and finiteness mask
+ *  (@cite IntelIntrinsicsGuide, @cite Lawson1977BasicLinearAlgebra).
+ *  Unaligned spans and scalar tail preserve the reference operation.
+ */
+__attribute__((target("avx,fma"), noinline))
+inline void accumulate_gradient_avx_fma_impl(std::span<double> destination,
+                                             std::span<const double> contribution) {
+    const auto one = _mm256_set1_pd(1.0);
+    std::size_t offset = 0u;
+    for (; destination.size() - offset >= 4u; offset += 4u) {
+        const auto sums = _mm256_fmadd_pd(one, _mm256_loadu_pd(contribution.data() + offset),
+                                         _mm256_loadu_pd(destination.data() + offset));
+        if (!avx_all_finite(sums))
+            throw std::overflow_error("Non-finite neural arithmetic result");
+        _mm256_storeu_pd(destination.data() + offset, sums);
+    }
+    accumulate_gradient_scalar(destination.subspan(offset), contribution.subspan(offset));
+}
+
 /** @brief Four independent output accumulators in x86 AVX+FMA.
  *  Checked matrix-vector adaptation (@cite Dongarra1988ExtendedBLAS)
  *  using lane assembly and packed FMA (@cite IntelIntrinsicsGuide).
@@ -623,6 +674,25 @@ inline void reverse_row_avx_fma(std::span<const double>, std::span<const double>
 }
 
 #endif
+
+using GradientAccumulationKernel = void (*)(std::span<double>, std::span<const double>);
+
+/** @brief Select the checked contribution kernel once per reverse operation.
+ *  Reuse the existing ISA guards, not a new CPU backend or tuning rule.
+ *  Scalar fallback handles unsupported builds and short ranges; vector
+ *  tails retain scalar checks. No change to ordering across samples.
+ */
+inline GradientAccumulationKernel select_gradient_accumulation(std::size_t width) {
+    (void)width;
+#if defined(__aarch64__) && defined(__ARM_NEON) && !defined(_MSC_VER)
+    if (width >= 2u)
+        return &accumulate_gradient_neon;
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+    if (width >= 4u && avx_fma_available())
+        return &Detail::accumulate_gradient_avx_fma_impl;
+#endif
+    return &accumulate_gradient_scalar;
+}
 
 /** @brief Native forward selection at the dense-layer boundary.
  *
