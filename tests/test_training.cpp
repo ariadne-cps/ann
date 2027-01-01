@@ -984,7 +984,7 @@ class TestTraining : public Testing::ContextFixture {
                                 }
                                 const auto before_loss = candidate.export_checkpoint();
                                 const auto address = Batch::TrainingAccess::retained_trace_address(candidate);
-                                const auto capacity = Batch::TrainingAccess::retained_trace_capacity(candidate);
+                                const auto trace_capacity_before_loss = Batch::TrainingAccess::retained_trace_capacity(candidate);
                                 ARIADNE_TESTING_EXPECT_EQUAL(
                                     bits(Batch::TrainingAccess::loss_batch_managed(
                                         candidate, inputs, targets, path, managed)),
@@ -993,7 +993,7 @@ class TestTraining : public Testing::ContextFixture {
                                 compare_state(candidate.export_checkpoint(), before_loss);
                                 ARIADNE_TESTING_PROVE(address ==
                                     Batch::TrainingAccess::retained_trace_address(candidate));
-                                ARIADNE_TESTING_EXPECT_EQUAL(capacity,
+                                ARIADNE_TESTING_EXPECT_EQUAL(trace_capacity_before_loss,
                                     Batch::TrainingAccess::retained_trace_capacity(candidate));
                                 const auto expected = Batch::TrainingAccess::train_batch_sample_major(
                                     baseline, inputs, targets);
