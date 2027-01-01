@@ -763,6 +763,130 @@ class TestTraining : public Testing::ContextFixture {
         scheduler.set_concurrency(previous_workers);
     }
 
+    void test_managed_ordered_parallel_reverse() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        using Rows = std::vector<std::vector<double>>;
+        const NeuralNetwork network(7u, {{19u, NeuralActivation::Tanh},
+                                         {3u, NeuralActivation::Softplus},
+                                         {23u, NeuralActivation::Relu},
+                                         {11u, NeuralActivation::Sigmoid},
+                                         {9u, NeuralActivation::Identity}});
+        const auto model = neural_initialize_parameters(network, 123u);
+        const Batch::BatchTrainingPath direct{Batch::BatchAffinePath::Direct, 4u};
+        const Batch::BatchTrainingPath packed{Batch::BatchAffinePath::PackedPair, 4u};
+        const Batch::BatchTrainingPath* paths[]{nullptr, &direct, &packed};
+        auto& scheduler = ThreadManager::instance();
+        const auto previous_workers = scheduler.concurrency();
+        ConcurrencyBudget spawn_budget(3u);
+        std::vector<double> trace_storage;
+        const auto compare = [&](const std::vector<double>& actual,
+                                 const std::vector<double>& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+            for (std::size_t i = 0; i < expected.size(); ++i)
+                ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual.at(i)),
+                                             std::bit_cast<std::uint64_t>(expected[i]));
+        };
+        const auto run = [&](const NeuralParameterSnapshot& snapshot, const Rows& inputs,
+                             const Rows& cotangents, const Batch::BatchTrainingPath* path,
+                             std::size_t grain = 1u, std::size_t lanes = 4u) {
+            const auto callback = [&](const Rows&) { return cotangents; };
+            return Batch::parameter_gradient_with_parallel_trace(
+                snapshot, inputs, callback, path, scheduler, grain, lanes,
+                spawn_budget, trace_storage, true);
+        };
+        try {
+            for (std::size_t workers: {0u, 1u, 3u}) {
+                if (workers > scheduler.maximum_concurrency())
+                    continue;
+                scheduler.set_concurrency(workers);
+                // A short final wave and a single-slot tail, as well as a
+                // full wave and serial-only batches.
+                for (std::size_t samples: {1u, 2u, 4u, 5u, 7u, 17u, 18u}) {
+                    Rows inputs(samples, std::vector<double>(7u));
+                    Rows cotangents(samples, std::vector<double>(9u));
+                    for (std::size_t n = 0; n < samples; ++n) {
+                        for (std::size_t j = 0; j < 7u; ++j)
+                            inputs[n][j] = (static_cast<double>((j + 3u * n) % 17u) - 8.0) / 8.0;
+                        for (std::size_t j = 0; j < 9u; ++j)
+                            cotangents[n][j] = (static_cast<double>((j + n) % 9u) - 4.0) / 8.0;
+                    }
+                    const auto expected = NeuralExecutionSession(model).differentiate_batch(
+                        inputs, cotangents, NeuralGradientReduction::Mean).parameter_gradient;
+                    for (const auto* path: paths) {
+                        for (std::size_t grain: {1u, 5u, 32u}) {
+                            compare(run(model, inputs, cotangents, path, grain), expected);
+                            ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{3});
+                        }
+                        if (workers != 0u && samples == 17u) {
+                            {
+                                auto permit0 = spawn_budget.try_acquire();
+                                auto permit1 = spawn_budget.try_acquire();
+                                auto permit2 = spawn_budget.try_acquire();
+                                ARIADNE_TESTING_PROVE(permit0.has_value() && permit1.has_value() &&
+                                                      permit2.has_value());
+                                compare(run(model, inputs, cotangents, path), expected);
+                                ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{0});
+                            }
+                            {
+                                auto permit0 = spawn_budget.try_acquire();
+                                auto permit1 = spawn_budget.try_acquire();
+                                ARIADNE_TESTING_PROVE(permit0.has_value() && permit1.has_value());
+                                compare(run(model, inputs, cotangents, path), expected);
+                                ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+                            }
+                            if (workers == 1u) {
+                                auto nested = scheduler.enqueue([&] {
+                                    return run(model, inputs, cotangents, path);
+                                });
+                                compare(nested.get(), expected);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Numerical contract: each derivative is rounded before
+            // reduction; every parameter receives the original sample
+            // order even across wave boundaries. Use independent VJP
+            // reference results as well as adversarial exact expectations.
+            const auto zero = affine(0.0, 0.0);
+            const double eps = std::ldexp(1.0, -27);
+            const auto large = affine(1e308, 0.0);
+            for (const auto* path: paths) {
+                compare(run(zero, {{1.0}, {1.0 + eps}}, {{-1.0}, {1.0 - eps}}, path),
+                        {0.0, -eps / 2.0});
+                compare(run(zero, {{1.0}, {1.0}, {1.0}}, {{1e16}, {1.0}, {-1e16}}, path),
+                        {0.0, 0.0});
+                compare(run(zero, {{1.0}, {1.0}, {1.0}}, {{-0.0}, {-0.0}, {-0.0}}, path),
+                        {0.0, 0.0});
+                // Product overflow cannot be hidden by a preceding
+                // negative contribution or a later cancellation.
+                ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                    run(zero, {{1e308}, {1e308}}, {{-1.0}, {2.0}}, path));
+                // Weight reduction overflow and bias reduction overflow
+                // with individually finite sample derivatives. Mean
+                // division or a later opposite contribution cannot rescue.
+                ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                    run(zero, {{1e308}, {1e308}, {1e308}}, {{1.0}, {1.0}, {-1.0}}, path));
+                ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                    run(zero, {{0.0}, {0.0}, {0.0}}, {{1e308}, {1e308}, {-1e308}}, path));
+                // Even unreturned input adjoints must be checked, from
+                // both a caller slot and a child slot.
+                ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                    run(large, {{0.0}, {0.0}, {0.0}}, {{2.0}, {0.0}, {0.0}}, path));
+                ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                    run(large, {{0.0}, {0.0}, {0.0}}, {{0.0}, {2.0}, {0.0}}, path));
+                ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{3});
+                compare(run(zero, {{2.0}, {2.0}, {2.0}}, {{3.0}, {3.0}, {3.0}}, path),
+                        {6.0, 3.0});
+            }
+        } catch (...) {
+            scheduler.set_concurrency(previous_workers);
+            throw;
+        }
+        scheduler.set_concurrency(previous_workers);
+    }
+
     void test_production_training_dispatch() {
         namespace Batch = Ariadne::NeuralCpu::Detail;
         const NeuralNetwork network(7u, {{33u, NeuralActivation::Tanh},
@@ -1096,6 +1220,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_reuses_forward_semantics);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_layer_batch_training);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_parallel_training_trace);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_ordered_parallel_reverse);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_production_training_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_reusable_training_trace_lifetime);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_multi_epoch_candidate_training);

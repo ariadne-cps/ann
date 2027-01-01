@@ -393,16 +393,24 @@ class IndependentBlockPlan {
 
     template<class Scheduler, class Work>
     void execute(Scheduler& scheduler, Work&& work) const {
-        if (block_count_ == 0u)
+        execute(scheduler, row_count_, work);
+    }
+
+    // Reuse the same admitted lanes for a shorter final wave; no new
+    // permits or scheduler configuration are needed.
+    template<class Scheduler, class Work>
+    void execute(Scheduler& scheduler, std::size_t active_rows, Work&& work) const {
+        const auto active_blocks = std::min(block_count_, active_rows);
+        if (active_blocks == 0u)
             return;
-        if (block_count_ == 1u) {
-            work(0u, row_count_);
+        if (active_blocks == 1u) {
+            work(0u, active_rows);
             return;
         }
         const auto run_block = [&](std::size_t block_index) {
             ScopedRoundingMode rounding(caller_rounding_);
-            const auto base_rows = row_count_ / block_count_;
-            const auto extra_rows = row_count_ % block_count_;
+            const auto base_rows = active_rows / active_blocks;
+            const auto extra_rows = active_rows % active_blocks;
             const auto first_row = block_index * base_rows + std::min(block_index, extra_rows);
             const auto last_row = first_row + base_rows + (block_index < extra_rows ? 1u : 0u);
             work(first_row, last_row);
@@ -411,7 +419,7 @@ class IndependentBlockPlan {
         // On submission failure its destructor still joins prior children.
         // Keep the callable and the admission permits alive through join.
         TaskGroup<Scheduler> group(scheduler);
-        for (std::size_t block_index = 1u; block_index < block_count_; ++block_index)
+        for (std::size_t block_index = 1u; block_index < active_blocks; ++block_index)
             group.fork([&run_block, block_index] { run_block(block_index); });
         std::exception_ptr failure;
         try {
@@ -629,6 +637,65 @@ std::vector<std::vector<double>> input_jacobian(
 
 namespace {
 
+/** @brief Bounded parallel reverse candidate with strictly ordered reduction.
+ *  Each admitted lane owns one sample gradient and the usual adjoint
+ *  scratch. The existing reverse kernel writes separately rounded checked
+ *  derivatives (@cite Rumelhart1986Backpropagation, @cite Baydin2018AutomaticDifferentiation).
+ *  After joining, the caller reduces each sample into the positive-zero
+ *  initialized result with the original checked FMA, in increasing sample
+ *  order. No partial sums are combined, and the final mean remains outside
+ *  this function. Independent failures may be detected in a different
+ *  order, but no nonfinite intermediate may produce a successful result.
+ *  Return false for a single admitted lane: use the original fused serial
+ *  path instead of allocating any per-lane parameter gradient.
+ */
+bool reverse_batch_ordered_waves(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& output_cotangents,
+    const ForwardTraceBatch& traces, const ManagedForwardOptions& options,
+    std::span<double> reduced) {
+    const IndependentBlockPlan plan(inputs.size(), options.minimum_block_rows,
+                                    options.lane_limit, options.scheduler.concurrency(),
+                                    &options.spawn_budget);
+    const auto lanes = plan.blocks();
+    if (lanes <= 1u)
+        return false;
+
+    struct ReverseSlot {
+        LayerScratch scratch;
+        std::vector<double> gradient;
+        std::vector<double> input_adjoint;
+
+        explicit ReverseSlot(const NeuralNetwork& network)
+            : scratch(network), gradient(network.parameter_count()),
+              input_adjoint(network.input_dimension()) {}
+    };
+    std::vector<ReverseSlot> slots;
+    slots.reserve(lanes);
+    for (std::size_t lane_index = 0u; lane_index < lanes; ++lane_index)
+        slots.emplace_back(snapshot.network());
+
+    for (std::size_t first = 0u; first < inputs.size();) {
+        const auto count = std::min(lanes, inputs.size() - first);
+        plan.execute(options.scheduler, count, [&](std::size_t begin, std::size_t end) {
+            for (std::size_t slot_index = begin; slot_index < end; ++slot_index) {
+                const auto n = first + slot_index;
+                auto& slot = slots[slot_index];
+                reverse_trace<false>(snapshot, inputs[n], traces, traces.sample(n),
+                    output_cotangents[n], slot.scratch, slot.gradient, slot.input_adjoint);
+            }
+        });
+        // Keep every sample contribution, including signed zeros, and
+        // check every addition before processing the next sample.
+        for (std::size_t slot_index = 0u; slot_index < count; ++slot_index)
+            for (std::size_t p = 0u; p < reduced.size(); ++p)
+                DenseKernel::write_gradient<true>(reduced[p], slots[slot_index].gradient[p]);
+        first += count;
+    }
+    return true;
+}
+
 /** @brief Shared reduction for standalone VJP and training.
  *  When traces are supplied they were produced internally, in input order,
  *  for this snapshot. No caller-owned trace crosses the public interface.
@@ -642,7 +709,8 @@ NeuralBatchGradientResult differentiate_batch_impl(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& output_cotangents,
     NeuralGradientReduction reduction,
-    const ForwardTraceBatch* traces) {
+    const ForwardTraceBatch* traces,
+    const ManagedForwardOptions* parallel_reverse = nullptr) {
     validate_reduction(reduction);
     if (inputs.size() != output_cotangents.size())
         throw std::invalid_argument("Mismatched neural gradient batch sizes");
@@ -656,37 +724,46 @@ NeuralBatchGradientResult differentiate_batch_impl(
         {}, std::vector<double>(snapshot.network().parameter_count(), 0.0)};
     if (inputs.empty())
         return result;
-    const auto input_width = snapshot.network().input_dimension();
-    std::vector<double> input_scratch;
-    if constexpr (RetainInputGradients)
-        result.input_gradients.reserve(inputs.size());
-    else
-        input_scratch.resize(input_width);
+    bool reverse_completed = false;
+    if constexpr (!RetainInputGradients) {
+        if (parallel_reverse)
+            reverse_completed = reverse_batch_ordered_waves(
+                snapshot, inputs, output_cotangents, *traces, *parallel_reverse,
+                result.parameter_gradient);
+    }
+    if (!reverse_completed) {
+        const auto input_width = snapshot.network().input_dimension();
+        std::vector<double> input_scratch;
+        if constexpr (RetainInputGradients)
+            result.input_gradients.reserve(inputs.size());
+        else
+            input_scratch.resize(input_width);
 
-    // For ordinary VJP, retain only one trace row and overwrite it after
-    // each reverse sweep. Training already owns the full batch of traces.
-    std::optional<ForwardTraceBatch> scratch;
-    if (!traces)
-        scratch.emplace(snapshot.network(), 1u);
-    LayerScratch reverse_scratch(snapshot.network());
-    for (std::size_t n = 0; n < inputs.size(); ++n) {
-        if (scratch)
-            (void)forward_traced(snapshot, inputs[n], *scratch, scratch->sample(0));
-        const auto& layout = traces ? *traces : *scratch;
-        // Each parameter is visited exactly once in a sample. Its
-        // reduction order remains sample-major even though distinct
-        // parameters are now reduced during the reverse sweep.
-        std::span<double> input_gradient;
-        if constexpr (RetainInputGradients) {
-            result.input_gradients.emplace_back(input_width);
-            input_gradient = std::span<double>(result.input_gradients.back());
-        } else {
-            input_gradient = std::span<double>(input_scratch);
+        // For ordinary VJP, retain only one trace row and overwrite it after
+        // each reverse sweep. Training already owns the full batch of traces.
+        std::optional<ForwardTraceBatch> scratch;
+        if (!traces)
+            scratch.emplace(snapshot.network(), 1u);
+        LayerScratch reverse_scratch(snapshot.network());
+        for (std::size_t n = 0; n < inputs.size(); ++n) {
+            if (scratch)
+                (void)forward_traced(snapshot, inputs[n], *scratch, scratch->sample(0));
+            const auto& layout = traces ? *traces : *scratch;
+            // Each parameter is visited exactly once in a sample. Its
+            // reduction order remains sample-major even though distinct
+            // parameters are now reduced during the reverse sweep.
+            std::span<double> input_gradient;
+            if constexpr (RetainInputGradients) {
+                result.input_gradients.emplace_back(input_width);
+                input_gradient = std::span<double>(result.input_gradients.back());
+            } else {
+                input_gradient = std::span<double>(input_scratch);
+            }
+            reverse_trace<true>(
+                snapshot, inputs[n], layout, layout.sample(traces ? n : 0u),
+                output_cotangents[n], reverse_scratch, result.parameter_gradient,
+                input_gradient);
         }
-        reverse_trace<true>(
-            snapshot, inputs[n], layout, layout.sample(traces ? n : 0u),
-            output_cotangents[n], reverse_scratch, result.parameter_gradient,
-            input_gradient);
     }
     if (reduction == NeuralGradientReduction::Mean) {
         const double divisor = static_cast<double>(inputs.size());
@@ -755,7 +832,8 @@ std::vector<double> parameter_gradient_with_predictions_impl(
     std::optional<Detail::BatchAffinePath> path, std::size_t panel_rows,
     Detail::TrainingPhaseTimings* phase_timings = nullptr,
     std::vector<double>* trace_storage = nullptr,
-    const ManagedForwardOptions* parallel = nullptr) {
+    const ManagedForwardOptions* parallel = nullptr,
+    bool parallel_reverse = false) {
     if (path && *path != Detail::BatchAffinePath::Direct &&
                 *path != Detail::BatchAffinePath::PackedPair)
         throw std::invalid_argument("Unknown batch affine path");
@@ -812,7 +890,8 @@ std::vector<double> parameter_gradient_with_predictions_impl(
 
     const auto reverse_started = phase_timings ? Clock::now() : Clock::time_point{};
     auto result = differentiate_batch_impl<false>(
-        snapshot, inputs, output_cotangents, NeuralGradientReduction::Mean, &traces);
+        snapshot, inputs, output_cotangents, NeuralGradientReduction::Mean, &traces,
+        parallel_reverse ? parallel : nullptr);
     if (phase_timings)
         phase_timings->reverse_sweep_ns += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -845,12 +924,13 @@ std::vector<double> Detail::parameter_gradient_with_parallel_trace(
     const BatchCotangentFunction& cotangents,
     const BatchTrainingPath* path,
     ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
-    ConcurrencyBudget& spawn_budget, std::vector<double>& trace_storage) {
+    ConcurrencyBudget& spawn_budget, std::vector<double>& trace_storage,
+    bool parallel_reverse) {
     const ManagedForwardOptions options{scheduler, minimum_block_rows, lane_limit, spawn_budget};
     return parameter_gradient_with_predictions_impl(
         snapshot, inputs, cotangents,
         path ? std::optional<BatchAffinePath>(path->affine) : std::nullopt,
-        path ? path->panel_rows : 0u, nullptr, &trace_storage, &options);
+        path ? path->panel_rows : 0u, nullptr, &trace_storage, &options, parallel_reverse);
 }
 
 std::vector<double> Detail::parameter_gradient_with_predictions_diagnostic(

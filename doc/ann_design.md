@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8b2 functional CI green; E8b2 Codecov green (100% patch); E8b3 managed single-owner training trace candidate implemented, CI pending; parallel reverse and production dispatch pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8b3 functional CI green; E8b3 Codecov green (100% patch); E8c1 bounded ordered-wave reverse candidate implemented, CI pending; production dispatch and performance qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7068,3 +7068,51 @@ parallel reverse work with bounded scratch while preserving increasing
 sample accumulation and every intermediate checked operation. No
 automatic dispatch until the functional gates and E8e local evidence;
 no CI timings or reopening E7.
+
+### E8c1 bounded ordered-wave reverse candidate (2027-01-01)
+
+E8b3 `63a3245ef20eadef981c1606c0915bb6cbb7eba1` has 18/18
+successful GitHub Actions checks including both sanitizer jobs.
+Codecov project 97.20% (+0.19 points per Codecov), patch 100%
+(target 97.00%), both green. Forward trace candidate is functionally
+qualified within this test scope; no measured scaling yet.
+
+Implement the first E8c numerical reference candidate, using the
+existing managed admission and cooperative join. The reverse phase
+acquires permits separately, after the loss callback, with the same
+caller-inclusive lane limit and sample grain. Compute independent
+sample reverse sweeps with the existing overwrite-mode checked
+kernel (Rumelhart et al. 1986; Baydin et al. 2018); no new backpropagation
+formula or alternate CPU engine. Allocate one gradient and one
+adjoint workspace per actually admitted lane, not per batch sample.
+Reuse the slots across waves, including a shorter final wave. Each
+successful wave joins before the caller reduces its sample gradients,
+in original sample order, via the existing checked FMA with multiplier
+one. Start with positive zero, keep separately rounded products,
+preserve all input-adjoint checks, and divide only after the full
+checked sum. For each parameter this is the same arithmetic sequence
+as in the serial path. Independent failure detection order may differ
+but no partial result is returned. A single admitted lane reuses the
+existing fused serial reduction, without allocating per-lane gradients.
+
+This is an explicit private experiment: the existing E8b3 forward-only
+candidate stays the default control. Public VJP, training dispatch,
+optimizer, trace ownership and dependency pins are unchanged. Extra
+scratch is O(L*(P+adjoint workspace)) for L admitted lanes and P
+parameters, independent of total batch size at fixed L; it is not the
+E7 reusable trace cache. The candidate pays an extra full parameter
+gradient write/read and a join per wave. Its ordered scalar reduction
+may be a bottleneck; no speedup or acceptable memory footprint is
+claimed. Do not select automatic dispatch based on this design alone.
+
+Tests cover exact bitwise gradients versus the independent public
+serial VJP for mixed activations, all three forward paths, zero/one/
+three workers where supported, grain variants, full and partial waves,
+budget exhaustion and partial admission, nested managed calls,
+separate product rounding, cancellation, signed zeros, individual
+product overflow, weight and bias sum overflow, unreturned input
+adjoint overflow and recovery. CI and coverage pending. Next verify
+the functional contract and evaluate whether the ordered reduction
+needs a shared optimized implementation or a more compact representation
+of independent contributions before E8d. Do not loosen arithmetic,
+prematurely tune thresholds, or run timing benchmarks in CI.
