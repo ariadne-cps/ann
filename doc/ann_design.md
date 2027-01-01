@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green (18/18 at E8d corrected tip, both Codecov statuses green); E8e1 explicit managed engine benchmark CLI implemented, compilation CI pending; local collection and performance qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; E8e1 16/18 Actions checks green at E8e2 entry, remaining macOS checks and Codecov pending; E8e2 local matched collector implemented, local smoke and performance qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7271,3 +7271,70 @@ The current ARM64 reference host is the MacBook Air M3 Mac15,13,
 the M2 Ultra. Record observed hardware and energy conditions rather
 than assuming them. No performance claim until maintainer-local
 results; no E9 or automatic dispatch yet.
+
+### E8e2 local matched scaling collector (2027-01-01)
+
+At entry E8e1 `f6592c3490c7523bccbbd16791a08f9f4bca5e65` had
+16/18 successful Actions checks including both sanitizer jobs;
+macOS Debug and Coverage queued and no Codecov statuses yet.
+No known failure; do not declare full qualification.
+
+Add benchmarks/run_engine_e8.py using the existing engine executable,
+Release build/source checks, loaded-library probe, hardware/GPU and
+energy capture, raw-trial verifier and phase diagnostics. Extend the
+shared CSV verification helper with an optional worker-ceiling
+argument (default one, preserving historical callers). No engine or
+dispatch change. Compare the unchanged E7 serial production path and
+three explicit E8 modes on the same executable and host, with the
+same candidate forward policy; --forward-path e5 supplies a separate
+sample-major control campaign. This isolates scheduling and reverse
+choices without mixing revisions. Retain the single-lane managed
+controls. Probe actual maximum scheduler workers and omit unsupported
+caller-inclusive lane budgets from 1/2/4/8/16/max, deduplicating max.
+Record the budget ceiling, not actual utilization or worker occupancy.
+
+The initial raw screen has 16 fixed infer/train cases (small, odd,
+packed and stress) and two fixed five-epoch workloads. Inference
+compares serial and managed forward only, training compares all
+three managed modes. Seven measured trials and two warmups per
+fresh process, three default rounds with rotating/reversing order.
+This is a screening design, not full positional counterbalancing.
+Use --case, --lanes and --rounds for focused reruns or a smoke check;
+--block-rows is an explicit grain, initially one, not a tuned policy.
+The separate phases profile includes two single-step and two epoch
+workloads with the same timing controls, never mixed with raw timing.
+No early stopping, no change to seed, loss, batch or optimizer work.
+
+Require bitwise result and workload digests, including final checkpoint
+and both optimizer moments, dataset and epoch-validation identity,
+and matched fixed work across modes and rounds. Validate raw trial
+statistics or phase totals, explicit CLI identity and budget, and
+before/after executable and loaded-library hashes. Preserve logs and
+incremental manifest on failures; mark complete only after successful
+checks. Export paired.csv and summary.csv with paired speedup,
+same-mode scaling from one lane, throughput, dispersion and process
+peak RSS (not allocation accounting). The logical extra gradient
+bytes upper bound is L*P*sizeof(double) for the wave modes, not a
+measured allocation or proof of actual admitted lanes. Epoch sample
+throughput includes timed final validation. No timing in CI.
+
+Run locally on the current M3 reference (Mac15,13, 4P+4E,
+10-core GPU/Metal 4, 24 GB unified memory); actual hardware and
+energy state are captured rather than hard-coded. Use the same host
+for all matched cases, separate outputs for different policies,
+grains and instrumented phases. A short local smoke is required
+before the full campaign; this collector has not been executed on
+the maintainer's machine. Example commands from a clean checkout:
+
+```sh
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build-release --target benchmark_engine --parallel
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-smoke --case cartpole-b16-train_step --case cartpole-b16-infer_batch --lanes 1,2 --rounds 1
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-screen --conditions "AC power; low power mode off"
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-phases --profile phases --lanes 1,2,4,8,max
+```
+
+Local smoke, full screen and analysis remain pending. Do not select
+automatic dispatch or claim E8 performance qualification on CI
+alone. Revisit only evidenced common costs; preserve E7 numerical
+and failure contracts and native FP32-before-Metal roadmap.

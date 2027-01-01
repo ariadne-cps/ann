@@ -142,7 +142,7 @@ def parse_validation(lines, case):
     }
 
 
-def verify(csv_path, stderr_path, case, mode, samples, warmups):
+def verify(csv_path, stderr_path, case, mode, samples, warmups, *, workers=1):
     with csv_path.open(newline="") as stream:
         rows = list(csv.DictReader(stream))
     if len(rows) != 1:
@@ -150,7 +150,7 @@ def verify(csv_path, stderr_path, case, mode, samples, warmups):
     row = rows[0]
     expected = {
         "parameters": parameter_count(case["shape"]), "batch": case["batch"],
-        "seed": 42, "samples": samples, "warmups": warmups, "workers": 1,
+        "seed": 42, "samples": samples, "warmups": warmups, "workers": workers,
     }
     if (row["shape"] != case["shape"] or row["operation"] != case["operation"]
             or any(int(row[key]) != value for key, value in expected.items())):
