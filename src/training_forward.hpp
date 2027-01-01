@@ -111,6 +111,9 @@ std::vector<double> parameter_gradient_with_reusable_trace(
     TrainingPhaseTimings* timings,
     std::vector<double>& trace_storage);
 
+/** @brief Explicit experimental reverse traversal, never automatic dispatch. */
+enum class BatchReversePath { Serial, OrderedSampleWaves, OrderedParameterWaves };
+
 /** @brief Private managed forward-trace candidate with ordered mean reduction.
  *  A null path selects sample-major trace production; otherwise use the
  *  shared direct/packed layer traversal. The caller supplies exclusive
@@ -120,7 +123,9 @@ std::vector<double> parameter_gradient_with_reusable_trace(
  *  on the caller, or the reverse sweep begins. The optional E8c candidate
  *  acquires its own admission after the callback, produces independent
  *  sample gradients in bounded waves and reduces them in sample order.
- *  The default retains the E8b3 serial reverse control. Both use the same
+ *  OrderedSampleWaves reduces on the caller; OrderedParameterWaves
+ *  partitions disjoint parameter ranges using the same admitted lanes.
+ *  The default retains the E8b3 serial reverse control. All use the same
  *  checked products, adjoints, sum-then-divide and positive-zero start.
  *  Scratch may contain partial values on failure, never usable evidence.
  *  No production training dispatch or optimizer state is changed.
@@ -132,7 +137,7 @@ std::vector<double> parameter_gradient_with_parallel_trace(
     const BatchTrainingPath* path,
     ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
     ConcurrencyBudget& spawn_budget, std::vector<double>& trace_storage,
-    bool parallel_reverse = false);
+    BatchReversePath reverse_path = BatchReversePath::Serial);
 
 /** @brief Private test/benchmark access; not installed as a public selector. */
 struct TrainingAccess {

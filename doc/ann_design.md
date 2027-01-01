@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8b3 functional CI green; E8b3 Codecov green (100% patch); E8c1 bounded ordered-wave reverse candidate implemented, CI pending; production dispatch and performance qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8c1 functional CI green; E8c1 Codecov green (98.70% patch); E8c2 disjoint parameter-range reduction candidate implemented, CI pending; production dispatch and performance qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7116,3 +7116,58 @@ the functional contract and evaluate whether the ordered reduction
 needs a shared optimized implementation or a more compact representation
 of independent contributions before E8d. Do not loosen arithmetic,
 prematurely tune thresholds, or run timing benchmarks in CI.
+
+### E8c2 ordered disjoint parameter-range reduction (2027-01-01)
+
+E8c1 `e397389f2f9380f8d3879ef5f928e4d6b1714856` passed all
+18 GitHub Actions checks including both sanitizer jobs. Codecov project
+97.26% (+0.06 points), patch 98.70% (target 97.20%); both green.
+This qualifies the ordered-wave reference functionally, not its speed.
+
+Extend the same ordered-wave reverse producer with an explicit
+experimental reduction traversal: Serial (E8b3 forward-only control),
+OrderedSampleWaves (E8c1 caller-side reduction), and
+OrderedParameterWaves (E8c2). Use an enum rather than two ambiguous
+booleans. Keep all three private and leave production unchanged.
+
+In E8c2, after the independent sample sweeps join, reuse the existing
+admission plan to partition the accumulated parameter vector into
+balanced contiguous disjoint ranges. Within each range use exactly
+the E8c1 reduction body: visit the sample slots in original order,
+apply the existing checked FMA with multiplier one to every parameter,
+then proceed to the next sample. Join before reusing the slots for
+the next wave. Thus each individual parameter sees precisely the
+same arithmetic sequence, including the initial positive zero,
+signed zeros, intermediate overflow checks, and final mean division.
+Only independent parameters may be reordered. All sample derivatives
+are still separately rounded and checked by the existing reverse
+kernel. The first failing diagnostic may differ; no partial gradient
+can escape. A single admitted lane uses the original fused serial path.
+
+No additional full gradients, extra permits, per-lane trace copies,
+new kernel family or dependency changes. Extra scratch remains
+O(L*(P+adjoint workspace)). The reduction writes disjoint ranges of
+the existing accumulator and reads the same sample-gradient slots.
+The extra join per wave, memory traffic and possible boundary false
+sharing are real costs. No scalar/vector speedup or dispatch threshold
+is claimed. Keep E8c1 as a matched control; do not introduce a compact
+delta representation or a new SIMD reduction speculatively before
+measuring the existing alternatives. The underlying backpropagation
+and checked rank-one derivative contracts retain their existing
+Rumelhart/Baydin and dense-kernel attributions.
+
+Run the same C++ numerical and concurrency matrix for both wave
+reductions, including exact gradients, signed zeros, cancellation,
+intermediate product/sum overflow, hidden input-adjoint failure,
+nested calls and exhausted/partially admitted budgets. Add a five-
+parameter uneven range, late bias overflow and subsequent reuse, and
+reject unknown explicit reverse paths. CI/coverage pending.
+
+Next, E8d: integrate explicit managed candidates into transactional
+training and inference without enabling automatic dispatch. Qualify
+rollback and frozen-layer semantics with the actual optimizer. Then
+E8e local matched benchmarks must compare serial, forward-only,
+caller-side ordered waves and disjoint-parameter ordered waves at
+matched work and worker budgets. Select or refine only on evidence,
+including memory footprint and synchronization overhead. No timing
+in CI, no external CPU backend, no premature E9.

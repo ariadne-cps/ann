@@ -763,7 +763,8 @@ class TestTraining : public Testing::ContextFixture {
         scheduler.set_concurrency(previous_workers);
     }
 
-    void test_managed_ordered_parallel_reverse() {
+    void check_managed_ordered_parallel_reverse(
+        Ariadne::NeuralCpu::Detail::BatchReversePath reverse_path) {
         namespace Batch = Ariadne::NeuralCpu::Detail;
         using Rows = std::vector<std::vector<double>>;
         const NeuralNetwork network(7u, {{19u, NeuralActivation::Tanh},
@@ -792,7 +793,7 @@ class TestTraining : public Testing::ContextFixture {
             const auto callback = [&](const Rows&) { return cotangents; };
             return Batch::parameter_gradient_with_parallel_trace(
                 snapshot, inputs, callback, path, scheduler, grain, lanes,
-                spawn_budget, trace_storage, true);
+                spawn_budget, trace_storage, reverse_path);
         };
         try {
             for (std::size_t workers: {0u, 1u, 3u}) {
@@ -845,6 +846,26 @@ class TestTraining : public Testing::ContextFixture {
                 }
             }
 
+            // Explicit uneven parameter ranges and a failure in the
+            // last parameter (bias) rather than the first weight.
+            const NeuralParameterSnapshot uneven(
+                NeuralNetwork(4u, {{1u, NeuralActivation::Identity}}),
+                {0.0, 0.0, 0.0, 0.0, 0.0});
+            const Rows uneven_inputs(7u, {0.0, 0.0, 0.0, 0.0});
+            const Rows uneven_cotangents{{1e16}, {1.0}, {-1e16},
+                                           {-0.0}, {2.0}, {-2.0}, {3.0}};
+            const auto uneven_expected = NeuralExecutionSession(uneven).differentiate_batch(
+                uneven_inputs, uneven_cotangents, NeuralGradientReduction::Mean).parameter_gradient;
+            compare(run(uneven, uneven_inputs, uneven_cotangents, nullptr), uneven_expected);
+            auto overflow_cotangents = uneven_cotangents;
+            overflow_cotangents[0][0] = 1e308;
+            overflow_cotangents[1][0] = 1e308;
+            overflow_cotangents[2][0] = -1e308;
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                run(uneven, uneven_inputs, overflow_cotangents, nullptr));
+            ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{3});
+            compare(run(uneven, uneven_inputs, uneven_cotangents, nullptr), uneven_expected);
+
             // Numerical contract: each derivative is rounded before
             // reduction; every parameter receives the original sample
             // order even across wave boundaries. Use independent VJP
@@ -885,6 +906,20 @@ class TestTraining : public Testing::ContextFixture {
             throw;
         }
         scheduler.set_concurrency(previous_workers);
+    }
+
+    void test_managed_ordered_parallel_reverse() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        check_managed_ordered_parallel_reverse(Batch::BatchReversePath::OrderedSampleWaves);
+        check_managed_ordered_parallel_reverse(Batch::BatchReversePath::OrderedParameterWaves);
+        auto& scheduler = ThreadManager::instance();
+        ConcurrencyBudget spawn_budget(1u);
+        std::vector<double> trace_storage;
+        const auto callback = [](const std::vector<std::vector<double>>& rows) { return rows; };
+        ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+            Batch::parameter_gradient_with_parallel_trace(
+                affine(), {{1.0}}, callback, nullptr, scheduler, 1u, 2u,
+                spawn_budget, trace_storage, static_cast<Batch::BatchReversePath>(-1)));
     }
 
     void test_production_training_dispatch() {

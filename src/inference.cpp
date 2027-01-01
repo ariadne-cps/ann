@@ -641,9 +641,10 @@ namespace {
  *  Each admitted lane owns one sample gradient and the usual adjoint
  *  scratch. The existing reverse kernel writes separately rounded checked
  *  derivatives (@cite Rumelhart1986Backpropagation, @cite Baydin2018AutomaticDifferentiation).
- *  After joining, the caller reduces each sample into the positive-zero
- *  initialized result with the original checked FMA, in increasing sample
- *  order. No partial sums are combined, and the final mean remains outside
+ *  After joining, reduce each sample into the positive-zero initialized
+ *  result with the original checked FMA, in increasing sample order.
+ *  Either the caller owns the full range or admitted blocks own disjoint
+ *  contiguous parameter ranges. No partial sums are combined, and the final mean remains outside
  *  this function. Independent failures may be detected in a different
  *  order, but no nonfinite intermediate may produce a successful result.
  *  Return false for a single admitted lane: use the original fused serial
@@ -654,7 +655,7 @@ bool reverse_batch_ordered_waves(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& output_cotangents,
     const ForwardTraceBatch& traces, const ManagedForwardOptions& options,
-    std::span<double> reduced) {
+    std::span<double> reduced, Detail::BatchReversePath reverse_path) {
     const IndependentBlockPlan plan(inputs.size(), options.minimum_block_rows,
                                     options.lane_limit, options.scheduler.concurrency(),
                                     &options.spawn_budget);
@@ -686,11 +687,20 @@ bool reverse_batch_ordered_waves(
                     output_cotangents[n], slot.scratch, slot.gradient, slot.input_adjoint);
             }
         });
-        // Keep every sample contribution, including signed zeros, and
-        // check every addition before processing the next sample.
-        for (std::size_t slot_index = 0u; slot_index < count; ++slot_index)
-            for (std::size_t p = 0u; p < reduced.size(); ++p)
-                DenseKernel::write_gradient<true>(reduced[p], slots[slot_index].gradient[p]);
+        // One reduction body for both controls. Each parameter retains
+        // increasing sample order, including across wave boundaries.
+        // Never combine partial sums or omit any signed-zero addition.
+        const auto reduce_range = [&](std::size_t begin, std::size_t end) {
+            for (std::size_t slot_index = 0u; slot_index < count; ++slot_index)
+                for (std::size_t p = begin; p < end; ++p)
+                    DenseKernel::write_gradient<true>(reduced[p], slots[slot_index].gradient[p]);
+        };
+        if (reverse_path == Detail::BatchReversePath::OrderedParameterWaves)
+            plan.execute(options.scheduler, reduced.size(), reduce_range);
+        else
+            reduce_range(0u, reduced.size());
+        // All reads of the slots and writes to the accumulator have
+        // finished before any slot may be overwritten by the next wave.
         first += count;
     }
     return true;
@@ -710,7 +720,8 @@ NeuralBatchGradientResult differentiate_batch_impl(
     const std::vector<std::vector<double>>& output_cotangents,
     NeuralGradientReduction reduction,
     const ForwardTraceBatch* traces,
-    const ManagedForwardOptions* parallel_reverse = nullptr) {
+    const ManagedForwardOptions* parallel_reverse = nullptr,
+    Detail::BatchReversePath reverse_path = Detail::BatchReversePath::Serial) {
     validate_reduction(reduction);
     if (inputs.size() != output_cotangents.size())
         throw std::invalid_argument("Mismatched neural gradient batch sizes");
@@ -729,7 +740,7 @@ NeuralBatchGradientResult differentiate_batch_impl(
         if (parallel_reverse)
             reverse_completed = reverse_batch_ordered_waves(
                 snapshot, inputs, output_cotangents, *traces, *parallel_reverse,
-                result.parameter_gradient);
+                result.parameter_gradient, reverse_path);
     }
     if (!reverse_completed) {
         const auto input_width = snapshot.network().input_dimension();
@@ -833,7 +844,7 @@ std::vector<double> parameter_gradient_with_predictions_impl(
     Detail::TrainingPhaseTimings* phase_timings = nullptr,
     std::vector<double>* trace_storage = nullptr,
     const ManagedForwardOptions* parallel = nullptr,
-    bool parallel_reverse = false) {
+    Detail::BatchReversePath reverse_path = Detail::BatchReversePath::Serial) {
     if (path && *path != Detail::BatchAffinePath::Direct &&
                 *path != Detail::BatchAffinePath::PackedPair)
         throw std::invalid_argument("Unknown batch affine path");
@@ -891,7 +902,7 @@ std::vector<double> parameter_gradient_with_predictions_impl(
     const auto reverse_started = phase_timings ? Clock::now() : Clock::time_point{};
     auto result = differentiate_batch_impl<false>(
         snapshot, inputs, output_cotangents, NeuralGradientReduction::Mean, &traces,
-        parallel_reverse ? parallel : nullptr);
+        reverse_path == Detail::BatchReversePath::Serial ? nullptr : parallel, reverse_path);
     if (phase_timings)
         phase_timings->reverse_sweep_ns += static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -925,12 +936,16 @@ std::vector<double> Detail::parameter_gradient_with_parallel_trace(
     const BatchTrainingPath* path,
     ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
     ConcurrencyBudget& spawn_budget, std::vector<double>& trace_storage,
-    bool parallel_reverse) {
+    BatchReversePath reverse_path) {
+    if (reverse_path != BatchReversePath::Serial &&
+        reverse_path != BatchReversePath::OrderedSampleWaves &&
+        reverse_path != BatchReversePath::OrderedParameterWaves)
+        throw std::invalid_argument("Unknown batch reverse path");
     const ManagedForwardOptions options{scheduler, minimum_block_rows, lane_limit, spawn_budget};
     return parameter_gradient_with_predictions_impl(
         snapshot, inputs, cotangents,
         path ? std::optional<BatchAffinePath>(path->affine) : std::nullopt,
-        path ? path->panel_rows : 0u, nullptr, &trace_storage, &options, parallel_reverse);
+        path ? path->panel_rows : 0u, nullptr, &trace_storage, &options, reverse_path);
 }
 
 std::vector<double> Detail::parameter_gradient_with_predictions_diagnostic(
