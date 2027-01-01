@@ -38,6 +38,7 @@
 
 namespace Ariadne {
 class ThreadPool;
+class ThreadManager;
 class ConcurrencyBudget;
 }
 
@@ -214,6 +215,18 @@ std::vector<std::vector<double>> infer_batch_parallel_sample_major(
     const std::vector<std::vector<double>>& inputs,
     ThreadPool& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
     ConcurrencyBudget* spawn_budget = nullptr);
+
+/** @brief Managed independent-row candidate, using the existing shared scheduler.
+ *  The caller supplies a spawn budget shared by nested operations and
+ *  keeps the manager configuration stable for the synchronous call.
+ *  A zero worker setting or unavailable permit selects serial work.
+ *  This does not change the public production dispatch.
+ */
+std::vector<std::vector<double>> infer_batch_parallel_sample_major(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
+    ConcurrencyBudget& spawn_budget);
 
 /** @brief Shared automatic path used by public native CPU batch inference.
  *  The sample-major function remains the fixed E5 control.

@@ -31,12 +31,17 @@
 #include "batch_forward.hpp"
 #include "training_forward.hpp"
 #include "forward_trace.hpp"
-#include "threading/parallel.hpp"
+#include "threading/concurrency_budget.hpp"
+#include "threading/floating_point_environment.hpp"
+#include "threading/task_group.hpp"
+#include "threading/thread_manager.hpp"
+#include "threading/thread_pool.hpp"
 
 #include <algorithm>
 #include <cfenv>
 #include <chrono>
 #include <cmath>
+#include <exception>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -354,42 +359,122 @@ std::vector<std::vector<double>> Detail::infer_batch_sample_major(
     return result;
 }
 
+namespace {
+
+// One admission and execution contract for explicit pools and the
+// existing managed scheduler. No new scheduler or global budget.
+class IndependentBlockPlan {
+  public:
+    IndependentBlockPlan(std::size_t row_count, std::size_t minimum_block_rows,
+                         std::size_t lane_limit, std::size_t worker_count,
+                         ConcurrencyBudget* spawn_budget) : row_count_(row_count) {
+        if (minimum_block_rows == 0u || lane_limit == 0u)
+            throw std::invalid_argument("Neural parallel block and lane limits must be positive");
+        if (row_count == 0u)
+            return;
+        caller_rounding_ = std::fegetround();
+        const auto requested = std::min(
+            1u + std::min(lane_limit - 1u, worker_count),
+            1u + (row_count - 1u) / minimum_block_rows);
+        block_count_ = caller_rounding_ == -1 ? 1u : requested;
+        if (spawn_budget && block_count_ > 1u) {
+            permits_.reserve(block_count_ - 1u);
+            for (std::size_t lane_index = 1u; lane_index < block_count_; ++lane_index) {
+                auto permit = spawn_budget->try_acquire();
+                if (!permit)
+                    break;
+                permits_.push_back(std::move(*permit));
+            }
+            block_count_ = 1u + permits_.size();
+        }
+    }
+
+    std::size_t blocks() const noexcept { return block_count_; }
+
+    template<class Scheduler, class Work>
+    void execute(Scheduler& scheduler, Work&& work) const {
+        if (block_count_ == 0u)
+            return;
+        if (block_count_ == 1u) {
+            work(0u, row_count_);
+            return;
+        }
+        const auto run_block = [&](std::size_t block_index) {
+            ScopedRoundingMode rounding(caller_rounding_);
+            const auto base_rows = row_count_ / block_count_;
+            const auto extra_rows = row_count_ % block_count_;
+            const auto first_row = block_index * base_rows + std::min(block_index, extra_rows);
+            const auto last_row = first_row + base_rows + (block_index < extra_rows ? 1u : 0u);
+            work(first_row, last_row);
+        };
+        // TaskGroup owns tracked children and targeted cooperative joins.
+        // On submission failure its destructor still joins prior children.
+        // Keep the callable and the admission permits alive through join.
+        TaskGroup<Scheduler> group(scheduler);
+        for (std::size_t block_index = 1u; block_index < block_count_; ++block_index)
+            group.fork([&run_block, block_index] { run_block(block_index); });
+        std::exception_ptr failure;
+        try {
+            run_block(0u);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        try {
+            group.join();
+        } catch (...) {
+            if (!failure)
+                failure = std::current_exception();
+        }
+        if (failure)
+            std::rethrow_exception(failure);
+    }
+
+  private:
+    std::size_t row_count_;
+    std::size_t block_count_ = 0u;
+    int caller_rounding_ = -1;
+    std::vector<ConcurrencyBudget::Permit> permits_;
+};
+
+template<class Scheduler>
+std::vector<std::vector<double>> infer_batch_parallel_impl(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    Scheduler& scheduler, std::size_t worker_count, std::size_t minimum_block_rows,
+    std::size_t lane_limit, ConcurrencyBudget* spawn_budget) {
+    const IndependentBlockPlan plan(inputs.size(), minimum_block_rows, lane_limit,
+                                    worker_count, spawn_budget);
+    if (plan.blocks() <= 1u)
+        return Detail::infer_batch_sample_major(snapshot, inputs);
+    for (const auto& input: inputs)
+        validate_input(snapshot.network(), input);
+    std::vector<std::vector<double>> result(inputs.size());
+    plan.execute(scheduler, [&](std::size_t first_row, std::size_t last_row) {
+        LayerScratch scratch(snapshot.network());
+        for (std::size_t row_index = first_row; row_index < last_row; ++row_index)
+            result[row_index] = forward(snapshot, inputs[row_index], scratch);
+    });
+    return result;
+}
+
+} // namespace
+
 std::vector<std::vector<double>> Detail::infer_batch_parallel_sample_major(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
     ThreadPool& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
     ConcurrencyBudget* spawn_budget) {
-    if (minimum_block_rows == 0u || lane_limit == 0u)
-        throw std::invalid_argument("Neural parallel block and lane limits must be positive");
-    if (inputs.empty())
-        return {};
+    return infer_batch_parallel_impl(snapshot, inputs, scheduler, scheduler.num_threads(),
+                                     minimum_block_rows, lane_limit, spawn_budget);
+}
 
-    // Use bounded contiguous blocks. Each owns one reusable parity scratch
-    // and writes only its preassigned rows. No parameter or row reduction.
-    // Avoid overflow in ceil division and when including the caller.
-    const std::size_t available_lanes =
-        1u + std::min(lane_limit - 1u, scheduler.num_threads());
-    const std::size_t blocks =
-        std::min(available_lanes, 1u + (inputs.size() - 1u) / minimum_block_rows);
-    const int caller_rounding = std::fegetround();
-    if (blocks == 1u || caller_rounding == -1)
-        return infer_batch_sample_major(snapshot, inputs);
-
-    for (const auto& input: inputs)
-        validate_input(snapshot.network(), input);
-    std::vector<std::vector<double>> result(inputs.size());
-    const auto base_rows = inputs.size() / blocks;
-    const auto extra_rows = inputs.size() % blocks;
-    // Ariadne Threading owns scheduling, exception propagation, rounding
-    // scope and join. A failed operation never returns partial rows.
-    parallel_for(scheduler, 0u, blocks, [&](std::size_t block_index) {
-        const auto first_row = block_index * base_rows + std::min(block_index, extra_rows);
-        const auto last_row = first_row + base_rows + (block_index < extra_rows ? 1u : 0u);
-        LayerScratch scratch(snapshot.network());
-        for (std::size_t row_index = first_row; row_index < last_row; ++row_index)
-            result[row_index] = forward(snapshot, inputs[row_index], scratch);
-    }, ParallelOptions{1u, blocks, caller_rounding, spawn_budget});
-    return result;
+std::vector<std::vector<double>> Detail::infer_batch_parallel_sample_major(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
+    ConcurrencyBudget& spawn_budget) {
+    return infer_batch_parallel_impl(snapshot, inputs, scheduler, scheduler.concurrency(),
+                                     minimum_block_rows, lane_limit, &spawn_budget);
 }
 
 std::vector<std::vector<double>> infer_batch(

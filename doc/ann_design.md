@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a explicit independent-row parallel candidate implemented; functional qualification and managed production scheduling pending |
+| E8 | Threading and bounded deterministic reductions | E8a qualified (18/18); E8b1 shared managed block admission and nested inference candidate implemented; packed/traced forward and production scheduling pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -6929,3 +6929,52 @@ This is an initial implementation, not parallel training or
 production multithreaded dispatch. E9-E12 and the approved
 native CPU FP32-before-Metal roadmap remain in force. No
 performance execution in CI.
+
+### E8b1 shared managed block admission (2026-12-31)
+
+The E8a runtime and registry-initialization test fix at
+`f9a0ae01594886866904c245ad7548e248c8370e` passed all 18 CI checks, including ThreadSanitizer
+and AddressSanitizer/UBSan. Keep the existing Threading pin.
+Establish the managed scheduling contract before changing packed
+or traced forward. Add a private ThreadManager overload of the
+independent sample-major inference candidate, requiring a
+caller-owned ConcurrencyBudget shared by nested work. Both the
+explicit ThreadPool and ThreadManager paths now use one internal
+IndependentBlockPlan with TaskGroup tracked submission and
+targeted cooperative join, rather than a separate managed
+scheduler or duplicate forward implementation.
+
+The plan computes the block bound from worker availability,
+caller-inclusive lane limit and the existing grain hint; obtains
+additional permits nonblockingly before partitioning, and uses the
+actual admitted block count for balanced row ranges. No available
+permit, concurrency zero or unavailable caller rounding selects
+the original serial sample-major producer. Every additional lane
+keeps one permit until all children have joined. Each executing
+block has independent parity scratch; row writes remain disjoint
+and use the existing checked forward. Scope rounding mode with
+Threading on each parallel block. Preserve caller-first exception
+propagation followed by fork-order errors, and join submitted
+children also on submission failure. Unlike the prior parallel_for
+early-stop flag, admitted independent blocks may finish their
+work on error; no partial result escapes. No reduction or numerical
+reassociation is introduced. Scheduler and budget must outlive
+the operation; keep worker configuration stable during each call.
+The shared budget bounds submitted lanes, not external callers,
+physical cores, or unrelated clients. No global mutable ANN budget,
+pool resize, or production dispatch change in this increment.
+
+Add managed tests for concurrency zero, one worker if available,
+bitwise row results, exhausted and restored shared permits, nested
+tasks on the sole managed worker (ordinary future wait on the
+external caller; targeted inner join), overflow from a child
+block and subsequent successful reuse. Restore the manager's
+previous worker configuration after the test. Existing explicit
+pool matrix remains in place. The code uses the pinned
+TaskGroup/ThreadManager APIs; no shared dependency changes.
+New CI and local compilation are pending. Next extend this block
+admission to the packed forward layer, keeping each weight panel
+packed once and shared read-only, and then to training trace
+production with one full-batch trace owner. Do not enable public
+automatic parallel dispatch before functional and performance gates.
+No benchmarks in CI, no E7 regression campaign reopening.
