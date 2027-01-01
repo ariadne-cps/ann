@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a and E8b1 functional CI green (18/18 each); E8b2 managed layer-batch candidate implemented, CI pending; traced forward and production scheduling pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8b2 functional CI green; E8b2 Codecov green (100% patch); E8b3 managed single-owner training trace candidate implemented, CI pending; parallel reverse and production dispatch pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7023,3 +7023,48 @@ sanitizer and coverage qualification are pending. Next E8b3 extends the
 same block runner to a single-owner training trace, keeping the reverse
 sweep and parameter accumulation serial and unchanged until E8c.
 No CI timing, E7 reopening or automatic production dispatch.
+
+### E8b3 managed single-owner training forward trace (2027-01-01)
+
+E8b2 `45de9375a7f8d77ade5ac18f03cd02d445efca05` has 18/18
+successful GitHub Actions checks including ThreadSanitizer and ASan/UBSan.
+Both Codecov statuses recovered: project 97.00% (+0.25 points versus
+30d26cc), patch 100.00% (target 96.75%). This qualifies the functional
+increment, not its performance.
+
+Introduce a private gradient candidate that uses the managed block
+admission of E8b2 for all three explicit forward traversals: sample-major
+(no layer path), direct layer-batch, and packed pair layer-batch.
+Factor the pair-unit admission and rounding into one operation-local
+helper shared with untraced layer-batch inference. For sample-major
+work, each block fills its existing disjoint trace rows with the same
+checked forward; for layer-batch work, reuse the same panel runner and
+join before advancing the panel/layer. There is one compact
+ForwardTraceBatch with fixed ownership and offsets, optionally using
+the existing bounded reusable training storage. No per-worker copy of
+the full trace, no additional hidden activation batch, no change to
+Softplus preactivation retention or the existing 1 MiB retention cap.
+
+Scope all managed permits to forward production only. After all
+children have joined and admission is released, copy predictions in
+sample order and call the loss/cotangent callback exactly once on the
+calling thread. This also permits independent nested work in the
+callback. The original serial reverse, checked increasing sample-order
+parameter accumulation and mean division remain unchanged. Preserve
+the serial sample-major fast path without adding the extra prediction
+copy traversal there. Scratch may contain partial values after failure,
+but cannot escape as a result; the next operation overwrites it before
+use. No optimizer or public training dispatch change, no dependency
+changes, no new mathematical algorithm or bibliography entry.
+
+C++ tests exercise bitwise predictions and gradients against the
+independent public VJP path, mixed activations, odd/even/single rows,
+grain variants, concurrency zero/one, exhausted permits, nested managed
+calls, callback thread/permit lifetime, bounded storage reuse across
+batch sizes, caller/child forward overflow with no callback, callback
+failure, invalid cotangents, reverse overflow and successful reuse.
+CI, coverage and local performance of E8b3 are pending. Next E8c:
+parallel reverse work with bounded scratch while preserving increasing
+sample accumulation and every intermediate checked operation. No
+automatic dispatch until the functional gates and E8e local evidence;
+no CI timings or reopening E7.

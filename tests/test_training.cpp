@@ -32,6 +32,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -41,6 +42,8 @@
 #include "ariadne-testing.hpp"
 #include "../src/batch_forward.hpp"
 #include "../src/training_forward.hpp"
+#include "threading/concurrency_budget.hpp"
+#include "threading/thread_manager.hpp"
 
 using namespace Ariadne;
 
@@ -630,6 +633,136 @@ class TestTraining : public Testing::ContextFixture {
         }
     }
 
+    void test_managed_parallel_training_trace() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        using Rows = std::vector<std::vector<double>>;
+        const NeuralNetwork network(7u, {{19u, NeuralActivation::Tanh},
+                                         {3u, NeuralActivation::Softplus},
+                                         {23u, NeuralActivation::Relu},
+                                         {11u, NeuralActivation::Sigmoid},
+                                         {9u, NeuralActivation::Identity}});
+        const auto model = neural_initialize_parameters(network, 123u);
+        const Batch::BatchTrainingPath direct{Batch::BatchAffinePath::Direct, 4u};
+        const Batch::BatchTrainingPath packed{Batch::BatchAffinePath::PackedPair, 4u};
+        const Batch::BatchTrainingPath* paths[]{nullptr, &direct, &packed};
+        auto& scheduler = ThreadManager::instance();
+        const auto previous_workers = scheduler.concurrency();
+        ConcurrencyBudget spawn_budget(1u);
+        std::vector<double> trace_storage;
+        const auto compare = [&](const std::vector<double>& actual,
+                                 const std::vector<double>& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+            for (std::size_t i = 0; i < expected.size(); ++i)
+                ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual.at(i)),
+                                             std::bit_cast<std::uint64_t>(expected[i]));
+        };
+        try {
+            for (std::size_t workers: {0u, 1u}) {
+                if (workers > scheduler.maximum_concurrency())
+                    continue;
+                scheduler.set_concurrency(workers);
+                // Grow once, then shrink and reuse the exact same storage.
+                for (std::size_t samples: {18u, 17u, 1u, 3u, 18u}) {
+                    Rows inputs(samples, std::vector<double>(7u));
+                    for (std::size_t n = 0; n < samples; ++n)
+                        for (std::size_t j = 0; j < 7u; ++j)
+                            inputs[n][j] = (static_cast<double>((j + 3u * n) % 17u) - 8.0) / 8.0;
+                    const auto predictions = NeuralExecutionSession(model).infer_batch(inputs);
+                    const auto expected = NeuralExecutionSession(model).differentiate_batch(
+                        inputs, predictions, NeuralGradientReduction::Mean).parameter_gradient;
+                    const auto run = [&](const Batch::BatchTrainingPath* path, std::size_t grain,
+                                         std::size_t available) {
+                        const auto caller = std::this_thread::get_id();
+                        std::size_t calls = 0u;
+                        const auto callback = [&](const Rows& actual) {
+                            ++calls;
+                            ARIADNE_TESTING_PROVE(std::this_thread::get_id() == caller);
+                            ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), available);
+                            ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), predictions.size());
+                            for (std::size_t n = 0; n < predictions.size(); ++n)
+                                compare(actual.at(n), predictions[n]);
+                            return actual;
+                        };
+                        const auto result = Batch::parameter_gradient_with_parallel_trace(
+                            model, inputs, callback, path, scheduler, grain, 4u,
+                            spawn_budget, trace_storage);
+                        ARIADNE_TESTING_EXPECT_EQUAL(calls, std::size_t{1});
+                        return result;
+                    };
+                    for (const auto* path: paths) {
+                        const auto* address = trace_storage.data();
+                        const auto retained = trace_storage.capacity();
+                        for (std::size_t grain: {1u, 5u, 32u}) {
+                            compare(run(path, grain, 1u), expected);
+                            ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+                        }
+                        if (retained != 0u) {
+                            ARIADNE_TESTING_PROVE(trace_storage.data() == address);
+                            ARIADNE_TESTING_EXPECT_EQUAL(trace_storage.capacity(), retained);
+                        }
+                        if (workers != 0u && samples == 17u) {
+                            {
+                                auto permit = spawn_budget.try_acquire();
+                                ARIADNE_TESTING_PROVE(permit.has_value());
+                                compare(run(path, 1u, 0u), expected);
+                            }
+                            auto nested = scheduler.enqueue([&] { return run(path, 1u, 1u); });
+                            compare(nested.get(), expected);
+                        }
+                    }
+                }
+            }
+
+            const auto large = affine(1e308, 0.0);
+            Rows inputs(17u, {0.0});
+            std::size_t calls = 0u;
+            const auto zero_cotangents = [&](const Rows& predictions) {
+                ++calls;
+                return Rows(predictions.size(), {0.0});
+            };
+            for (const auto* path: paths) {
+                const auto run = [&](const Ariadne::NeuralCpu::BatchCotangentFunction& callback) {
+                    return Batch::parameter_gradient_with_parallel_trace(
+                        large, inputs, callback, path, scheduler, 1u, 4u,
+                        spawn_budget, trace_storage);
+                };
+                for (std::size_t failing_row: {0u, 16u}) {
+                    calls = 0u;
+                    inputs[failing_row][0] = 2.0;
+                    ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error, run(zero_cotangents));
+                    ARIADNE_TESTING_EXPECT_EQUAL(calls, std::size_t{0});
+                    ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+                    inputs[failing_row][0] = 0.0;
+                    compare(run(zero_cotangents), {0.0, 0.0});
+                }
+                ARIADNE_TESTING_EXPECT_THROWS(std::runtime_error,
+                    run([](const Rows&) -> Rows { throw std::runtime_error("loss failure"); }));
+                ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                    run([](const Rows&) { return Rows{}; }));
+                ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                    run([](const Rows& predictions) {
+                        Rows cotangents(predictions.size(), {0.0});
+                        cotangents.back()[0] = 2.0;
+                        return cotangents;
+                    }));
+                ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+                compare(run(zero_cotangents), {0.0, 0.0});
+            }
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::parameter_gradient_with_parallel_trace(
+                    large, {}, zero_cotangents, nullptr, scheduler, 1u, 4u,
+                    spawn_budget, trace_storage));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::parameter_gradient_with_parallel_trace(
+                    large, inputs, zero_cotangents, &packed, scheduler, 0u, 4u,
+                    spawn_budget, trace_storage));
+        } catch (...) {
+            scheduler.set_concurrency(previous_workers);
+            throw;
+        }
+        scheduler.set_concurrency(previous_workers);
+    }
+
     void test_production_training_dispatch() {
         namespace Batch = Ariadne::NeuralCpu::Detail;
         const NeuralNetwork network(7u, {{33u, NeuralActivation::Tanh},
@@ -946,6 +1079,8 @@ class TestTraining : public Testing::ContextFixture {
 };
 
 int main(int argc, char** argv) {
+    // Initialize Logging's thread registry before managed work begins.
+    (void)ThreadManager::instance();
     ARIADNE_TESTING_SUITE("training");
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_sgd_exact_update_and_freezing);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_sgd_momentum_and_weight_decay);
@@ -960,6 +1095,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_m5_invalid_freeze_and_head);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_training_reuses_forward_semantics);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_layer_batch_training);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_parallel_training_trace);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_production_training_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_reusable_training_trace_lifetime);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_multi_epoch_candidate_training);

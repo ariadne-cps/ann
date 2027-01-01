@@ -54,6 +54,10 @@ namespace Ariadne::NeuralCpu::Detail {
  *  can supply exclusive reusable storage; every active affine/activation
  *  slot is overwritten before being read. Standalone operations own
  *  their storage. No view or primal value escapes into checkpoint state.
+ *  After construction, distinct samples can be written concurrently:
+ *  offsets and storage ownership remain fixed, no resize or replacement
+ *  is permitted until all work joins. Layer-batch execution also joins
+ *  before consuming a previous layer's activations.
  */
 class ForwardTraceBatch {
   public:

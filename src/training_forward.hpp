@@ -35,6 +35,11 @@
 #include "ann/network.hpp"
 #include "ann/training.hpp"
 
+namespace Ariadne {
+class ThreadManager;
+class ConcurrencyBudget;
+}
+
 namespace Ariadne::NeuralCpu {
 
 using BatchCotangentFunction = std::function<std::vector<std::vector<double>>(
@@ -105,6 +110,24 @@ std::vector<double> parameter_gradient_with_reusable_trace(
     const BatchTrainingPath* path,
     TrainingPhaseTimings* timings,
     std::vector<double>& trace_storage);
+
+/** @brief Private managed forward-trace candidate with serial mean reduction.
+ *  A null path selects sample-major trace production; otherwise use the
+ *  shared direct/packed layer traversal. The caller supplies exclusive
+ *  reusable scratch (subject to the existing retention cap), stable
+ *  scheduler configuration and a shared spawn budget. All workers join
+ *  and release permits before predictions are copied, the callback runs
+ *  on the caller, or the unchanged serial reverse sweep begins.
+ *  Scratch may contain partial values on failure, never usable evidence.
+ *  No production training dispatch or optimizer state is changed.
+ */
+std::vector<double> parameter_gradient_with_parallel_trace(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents,
+    const BatchTrainingPath* path,
+    ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
+    ConcurrencyBudget& spawn_budget, std::vector<double>& trace_storage);
 
 /** @brief Private test/benchmark access; not installed as a public selector. */
 struct TrainingAccess {

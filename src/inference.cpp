@@ -436,6 +436,30 @@ class IndependentBlockPlan {
     std::vector<ConcurrencyBudget::Permit> permits_;
 };
 
+// Shared operation-local forward admission, released before loss/reverse.
+struct ManagedForwardOptions {
+    ThreadManager& scheduler;
+    std::size_t minimum_block_rows;
+    std::size_t lane_limit;
+    ConcurrencyBudget& spawn_budget;
+};
+
+template<class Work>
+decltype(auto) with_managed_forward_blocks(
+    std::size_t samples, std::optional<Detail::BatchAffinePath> path,
+    const ManagedForwardOptions& options, Work&& work) {
+    const bool paired = path == Detail::BatchAffinePath::PackedPair;
+    const auto units = paired ? samples / 2u + samples % 2u : samples;
+    const auto grain = paired ? options.minimum_block_rows / 2u + options.minimum_block_rows % 2u
+                              : options.minimum_block_rows;
+    const IndependentBlockPlan plan(units, grain, options.lane_limit,
+                                    options.scheduler.concurrency(), &options.spawn_budget);
+    const auto run_blocks = [&](std::size_t, auto&& block_work) {
+        plan.execute(options.scheduler, block_work);
+    };
+    return work(run_blocks);
+}
+
 template<class Scheduler>
 std::vector<std::vector<double>> infer_batch_parallel_impl(
     const NeuralParameterSnapshot& snapshot,
@@ -569,16 +593,10 @@ std::vector<std::vector<double>> infer_batch_parallel_with_path(
     BatchAffinePath path, std::size_t panel_rows,
     ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
     ConcurrencyBudget& spawn_budget) {
-    const bool paired = path == BatchAffinePath::PackedPair;
-    const auto units = paired ? inputs.size() / 2u + inputs.size() % 2u : inputs.size();
-    const auto grain = paired ? minimum_block_rows / 2u + minimum_block_rows % 2u
-                              : minimum_block_rows;
-    const IndependentBlockPlan plan(units, grain, lane_limit, scheduler.concurrency(),
-                                    &spawn_budget);
-    const auto run_blocks = [&](std::size_t, auto&& work) {
-        plan.execute(scheduler, work);
-    };
-    return infer_batch_with_path_impl(snapshot, inputs, path, panel_rows, run_blocks);
+    const ManagedForwardOptions options{scheduler, minimum_block_rows, lane_limit, spawn_budget};
+    return with_managed_forward_blocks(inputs.size(), path, options, [&](auto run_blocks) {
+        return infer_batch_with_path_impl(snapshot, inputs, path, panel_rows, run_blocks);
+    });
 }
 
 } // namespace Detail
@@ -698,10 +716,12 @@ namespace {
  *  Uses the same E6 producer as untraced inference. No additional hidden
  *  activation storage or copy of caller inputs is needed.
  */
+template<class RunBlocks = Detail::SerialBatchBlocks>
 void forward_traced_batch(const NeuralParameterSnapshot& snapshot,
                           const std::vector<std::vector<double>>& inputs,
                           ForwardTraceBatch& traces,
-                          Detail::BatchAffinePath path, std::size_t panel_rows) {
+                          Detail::BatchAffinePath path, std::size_t panel_rows,
+                          RunBlocks run_blocks = {}) {
     const auto& layers = snapshot.network().layers();
     const std::span<const double> parameters(snapshot.values());
     Detail::ForwardPanelScratch scratch;
@@ -723,7 +743,8 @@ void forward_traced_batch(const NeuralParameterSnapshot& snapshot,
             parameters.subspan(layer.biases_offset, layer.outputs),
             layer.inputs, inputs.size(), input_at, affine_at, output_at,
             select_activation_row(layer.activation),
-            path, panel_rows, scratch, layer.activation == NeuralActivation::Identity);
+            path, panel_rows, scratch, layer.activation == NeuralActivation::Identity,
+            run_blocks);
     }
 }
 
@@ -733,7 +754,8 @@ std::vector<double> parameter_gradient_with_predictions_impl(
     const BatchCotangentFunction& cotangents,
     std::optional<Detail::BatchAffinePath> path, std::size_t panel_rows,
     Detail::TrainingPhaseTimings* phase_timings = nullptr,
-    std::vector<double>* trace_storage = nullptr) {
+    std::vector<double>* trace_storage = nullptr,
+    const ManagedForwardOptions* parallel = nullptr) {
     if (path && *path != Detail::BatchAffinePath::Direct &&
                 *path != Detail::BatchAffinePath::PackedPair)
         throw std::invalid_argument("Unknown batch affine path");
@@ -748,8 +770,22 @@ std::vector<double> parameter_gradient_with_predictions_impl(
     ForwardTraceBatch traces(snapshot.network(), inputs.size(), trace_storage);
     std::vector<std::vector<double>> predictions;
     predictions.reserve(inputs.size());
-    if (path) {
+    if (parallel) {
+        with_managed_forward_blocks(inputs.size(), path, *parallel, [&](auto run_blocks) {
+            if (path) {
+                forward_traced_batch(snapshot, inputs, traces, *path, panel_rows, run_blocks);
+            } else {
+                run_blocks(inputs.size(), [&](std::size_t first_row, std::size_t last_row) {
+                    for (std::size_t n = first_row; n < last_row; ++n)
+                        (void)forward_traced(snapshot, inputs[n], traces, traces.sample(n));
+                });
+            }
+        });
+    } else if (path) {
         forward_traced_batch(snapshot, inputs, traces, *path, panel_rows);
+    }
+    // All workers have joined and admission has ended before the callback.
+    if (parallel || path) {
         const auto& layers = snapshot.network().layers();
         for (std::size_t n = 0; n < inputs.size(); ++n) {
             const auto output = traces.activation(traces.sample(n), layers.size() - 1u,
@@ -801,6 +837,20 @@ std::vector<double> Detail::parameter_gradient_with_predictions_with_path(
     BatchAffinePath path, std::size_t panel_rows) {
     return parameter_gradient_with_predictions_impl(snapshot, inputs, cotangents,
                                                      path, panel_rows);
+}
+
+std::vector<double> Detail::parameter_gradient_with_parallel_trace(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchCotangentFunction& cotangents,
+    const BatchTrainingPath* path,
+    ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
+    ConcurrencyBudget& spawn_budget, std::vector<double>& trace_storage) {
+    const ManagedForwardOptions options{scheduler, minimum_block_rows, lane_limit, spawn_budget};
+    return parameter_gradient_with_predictions_impl(
+        snapshot, inputs, cotangents,
+        path ? std::optional<BatchAffinePath>(path->affine) : std::nullopt,
+        path ? path->panel_rows : 0u, nullptr, &trace_storage, &options);
 }
 
 std::vector<double> Detail::parameter_gradient_with_predictions_diagnostic(
