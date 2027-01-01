@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 checked SIMD reduction candidate implemented, CI and local comparison pending; dispatch qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 checked SIMD reduction functionally qualified and M3 focused raw retest complete (150/150); conservative dispatch qualification and independent host evidence pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7586,3 +7586,107 @@ diagnostic campaign unless the focused retest reveals a material
 unexplained regression. Proceed next to conservative dispatch policy
 qualification, including other host evidence; no CI timing, no E9
 before E8 gate.
+
+### E8e6 M3 checked SIMD retest and dispatch qualification gate (2027-01-01)
+
+Maintainer archive e8-simd-focused.tar.gz SHA-256
+`db2eec891be19fdaa84cdaa217b77fbaaaabbe2954f9491e35a241764278f8f4`.
+Checkout `df0d39ff97dd7fe50257b16f4e32fb52ee3ce61e`,
+executable SHA-256
+`bd7269112e0e67041174d718fb9c2bc67d64e97b6d3a09002d044c43cb71de34`,
+loaded ANN library SHA-256
+`f36386b2c39e5c8e9758d9a411b14dbda76eabcb82c3158eb62541414e17e009`.
+The unchanged executable hash relative to E8e4 is consistent with
+the kernel change being in the dynamically loaded library; the
+library hash differs, and the loader identities agree before/after.
+CI at measured tip 18/18 successful including both sanitizer jobs;
+Codecov project 97.35% (+0.07 points as reported), patch 100%
+(target 97.27%), both green. The earlier coverage regression is
+resolved.
+
+150/150 unique completed processes, 50 case/mode combinations,
+three rounds, 1050 positive measured trials; duration 150.0 s.
+Uninstrumented candidate forward policy, grain 1, lane ceilings
+2/4/8 and serial control. Independently rechecked raw logs,
+medians/min/max/MAD/p95, CSV worker ceilings, paired ratios and
+workload/result/dataset signatures against the original E8e3
+raw screen for every run, including validation identity.
+No numerical discrepancy. Same M3 Mac15,13, 4P+4E, integrated
+10-core GPU Metal 4, 24 GB unified memory, AC power and low
+power mode off at endpoints, no recorded thermal/performance
+warning. Not continuous temperature or clock telemetry.
+
+Four-lane results: median across three paired speedups vs each
+campaign's contemporaneous E7 serial control; raw median time
+change compares process medians between campaigns.
+
+| Workload | E8c1 scalar -> SIMD speedup | E8c2 scalar -> SIMD speedup | E8c2 time before -> after (ms) | E8c2 time change |
+|---|---|---|---|---|
+| Multidimensional B64 step | 0.930 -> 1.332 | 1.625 -> 1.747 | 3.892 -> 3.613 | -7.2% |
+| Multidimensional B256 step | 1.014 -> 1.550 | 1.991 -> 2.188 | 12.248 -> 11.038 | -9.9% |
+| Stress B64 step | 0.814 -> 1.190 | 1.206 -> 1.443 | 20.792 -> 17.131 | -17.6% |
+| Cartpole B64 epochs | 0.534 -> 0.768 | 0.602 -> 0.640 | 33.508 -> 31.354 | -6.4% |
+| Multidimensional B64 epochs | 0.971 -> 1.401 | 1.545 -> 1.851 | 331.009 -> 278.038 | -16.0% |
+
+Scalar-wave and SIMD-wave raw campaigns were collected separately,
+not interleaved old/new builds. Their serial medians differ by
+-3.3% to +0.3%; the same-mode control also varies. Thus the
+consistent improvement in normalized speedups supports retaining
+the shared SIMD kernel, but exact causal kernel-only gains cannot
+be claimed from the raw time differences. E8c1 now provides
+meaningful speedup for some large workloads, so do not eliminate
+it solely on pre-SIMD evidence. E8c2 still wins on all four
+large workload medians in this retest. E8c2 at four lanes has
+paired ranges 1.697-1.761, 2.160-2.246, 1.205-1.473 and
+1.752-1.882 respectively for Multidimensional B64/B256, Stress
+and Multidimensional epochs. The preferred measured Cartpole
+epoch mode is forward-only at two lanes (1.066, range
+1.050-1.085); the reverse waves still regress. Eight lanes do
+not outperform four in the best mode for any of the five cases.
+No additional kernel optimization or broad diagnostic rerun is
+justified by this evidence alone.
+
+Peak RSS (whole process, not live scratch): Multidimensional B256
+serial/parameter waves 4/8 lanes 19.89/20.08/24.67 MiB; Stress
+64.14/64.38/81.91 MiB. Keep the bounded scratch contract; do not
+infer allocation savings or actual core occupancy from RSS.
+
+Next: close the M3 optimization loop and qualify a conservative
+dispatch policy, rather than chase more speedup. The policy must
+remain based on work dimensions and existing admission budget,
+not named benchmark networks; distinguish inference/forward and
+reverse decisions; preserve serial fallback, shared permits,
+checked arithmetic and transaction semantics. Four lanes are a
+useful M3 observation, not a universal hardware limit. The current
+data do not establish useful thresholds on x86 or other ARM hosts.
+Use the same checked SIMD implementation on the established
+Xeon W-2155 reference (when available) for the existing raw screen,
+with all supported default budgets and same-host serial controls.
+The screen includes the forward and training choices and both
+wave modes; no extra instrumentation or old build is required
+for this policy calibration. If the second host is not available,
+retain the explicit candidates and mark cross-host qualification
+pending; do not substitute CI timings. After other-host evidence
+choose an explicit conservative policy candidate, qualify
+functional equivalence and actual selected dispatch vs serial
+and explicit controls, including small work and exhausted permits.
+Do not require universal best-of-grid selection or absolute
+performance parity, and avoid hardware-specific duplicated
+numerical paths. No automatic dispatch has been enabled yet.
+No changes to kernels, dependencies or collectors in this
+evidence-only increment. E8 remains open; E9 not started.
+
+On the other host, from a clean checkout at the updated main:
+
+```sh
+git pull --ff-only
+git rev-parse HEAD
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+cmake --build build-release --target benchmark_engine --parallel
+python3 benchmarks/run_engine_e8.py --build-dir build-release --output results/e8-x86-screen
+tar -czf e8-x86-screen.tar.gz -C results e8-x86-screen
+```
+
+Record actual power/governor conditions in the manifest (optional
+--conditions note); do not compare absolute M3 and Xeon timings
+as though they were measurements on the same host.
