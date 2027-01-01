@@ -31,6 +31,7 @@
 #include <cstdint>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -970,6 +971,122 @@ class TestTraining : public Testing::ContextFixture {
             {1u, 1u, 4u}, {1u, 1u, 8u}, {1u, 1u, 8u}};
         check(small, false, 2u, 100000u, 21u, 1u, serial);
         check(small, true, 4u, 100000u, 21u, 1u, serial);
+        const Batch::ManagedDispatchCalibration disabled{
+            {1u, 1u, 1u}, {1u, 1u, 0u}, {1u, 1u, 1u}};
+        check(disabled, false, 256u, 100000u, 21u, 1u, serial);
+        check(disabled, true, 256u, 100000u, 21u, 1u, serial);
+    }
+
+    void test_calibrated_dispatch_transaction() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        using Rows = std::vector<std::vector<double>>;
+        const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+        const auto compare = [this, &bits](const std::vector<double>& actual,
+                                          const std::vector<double>& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+            for (std::size_t p = 0u; p < expected.size(); ++p)
+                ARIADNE_TESTING_EXPECT_EQUAL(bits(actual.at(p)), bits(expected[p]));
+        };
+        const auto compare_state = [this, &compare](const NeuralTrainingCheckpoint& actual,
+                                                  const NeuralTrainingCheckpoint& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.steps, expected.steps);
+            ARIADNE_TESTING_PROVE(actual.trainable_layers == expected.trainable_layers);
+            compare(actual.snapshot.values(), expected.snapshot.values());
+            compare(actual.first_moment, expected.first_moment);
+            compare(actual.second_moment, expected.second_moment);
+        };
+        const Batch::ManagedDispatchCalibration calibration{
+            {2u, 1u, 2u}, {8u, 1u, 4u}, {3u, 1u, 2u}};
+        const NeuralNetwork network(3u, {{5u, NeuralActivation::Tanh},
+                                         {7u, NeuralActivation::Softplus},
+                                         {2u, NeuralActivation::Identity}});
+        const auto model = neural_initialize_parameters(network, 123u);
+        const Batch::BatchTrainingPath direct{Batch::BatchAffinePath::Direct, 4u};
+        const Batch::BatchTrainingPath packed{Batch::BatchAffinePath::PackedPair, 4u};
+        const Batch::BatchTrainingPath* paths[]{nullptr, &direct, &packed};
+        auto& scheduler = ThreadManager::instance();
+        const auto previous_workers = scheduler.concurrency();
+        ConcurrencyBudget budget(1u);
+        try {
+            for (std::size_t workers: {0u, 1u}) {
+                if (workers > scheduler.maximum_concurrency())
+                    continue;
+                scheduler.set_concurrency(workers);
+                const Batch::ManagedBatchTraining managed{
+                    scheduler, 1u, 2u, budget, Batch::BatchReversePath::OrderedSampleWaves};
+                for (const auto* path: paths) {
+                    NeuralOptimizerOptions options;
+                    options.kind = NeuralOptimizerKind::AdamW;
+                    const std::vector<bool> mask{true, false, true};
+                    NeuralTrainingSession baseline(model, options, NeuralLossKind::MeanSquaredError, mask);
+                    NeuralTrainingSession candidate(model, options, NeuralLossKind::MeanSquaredError, mask);
+                    for (std::size_t samples: {1u, 2u, 3u, 9u}) {
+                        const Rows inputs(samples, {0.25, -0.5, 0.75});
+                        const Rows targets(samples, {0.125, -0.25});
+                        for (bool exhaust: {false, true}) {
+                            std::optional<ConcurrencyBudget::Permit> reservation;
+                            if (exhaust) {
+                                reservation = budget.try_acquire();
+                                ARIADNE_TESTING_PROVE(reservation.has_value());
+                            }
+                            const bool can_spawn = scheduler.concurrency() != 0u && !exhaust;
+                            const auto forward_choice = Batch::select_managed_dispatch(
+                                calibration, false, network, samples, managed);
+                            const auto training_choice = Batch::select_managed_dispatch(
+                                calibration, true, network, samples, managed);
+                            ARIADNE_TESTING_EXPECT_EQUAL(forward_choice.lanes,
+                                can_spawn && samples >= 2u ? std::size_t{2} : std::size_t{1});
+                            ARIADNE_TESTING_EXPECT_EQUAL(training_choice.lanes,
+                                can_spawn && samples >= 3u ? std::size_t{2} : std::size_t{1});
+                            const auto predictions = Batch::infer_batch_calibrated(
+                                model, inputs, path, managed, calibration);
+                            const auto reference = Batch::infer_batch_sample_major(model, inputs);
+                            ARIADNE_TESTING_EXPECT_EQUAL(predictions.size(), reference.size());
+                            for (std::size_t n = 0u; n < reference.size(); ++n)
+                                compare(predictions.at(n), reference[n]);
+                            const auto before = candidate.export_checkpoint();
+                            const auto trace_address = Batch::TrainingAccess::retained_trace_address(candidate);
+                            ARIADNE_TESTING_EXPECT_EQUAL(bits(Batch::TrainingAccess::loss_batch_calibrated(
+                                candidate, inputs, targets, path, managed, calibration)),
+                                bits(Batch::TrainingAccess::loss_batch_sample_major(baseline, inputs, targets)));
+                            compare_state(candidate.export_checkpoint(), before);
+                            ARIADNE_TESTING_PROVE(trace_address ==
+                                Batch::TrainingAccess::retained_trace_address(candidate));
+                            Batch::TrainingPhaseTimings timings;
+                            timings.split_reverse_waves = true;
+                            const auto expected = Batch::TrainingAccess::train_batch_sample_major(
+                                baseline, inputs, targets);
+                            const auto actual = Batch::TrainingAccess::train_batch_calibrated(
+                                candidate, inputs, targets, path, managed, calibration, &timings);
+                            ARIADNE_TESTING_EXPECT_EQUAL(bits(actual), bits(expected));
+                            compare_state(candidate.export_checkpoint(), baseline.export_checkpoint());
+                            ARIADNE_TESTING_EXPECT_EQUAL(timings.reverse_wave_batches,
+                                can_spawn && samples >= 3u ? std::uint64_t{1} : std::uint64_t{0});
+                            ARIADNE_TESTING_EXPECT_EQUAL(budget.available(),
+                                exhaust ? std::size_t{0} : std::size_t{1});
+                        }
+                    }
+                    NeuralTrainingSession failing(affine(1e308, 0.0), sgd());
+                    const auto before_failure = failing.export_checkpoint();
+                    ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                        Batch::TrainingAccess::train_batch_calibrated(
+                            failing, {{0.0}, {0.0}, {2.0}}, {{0.0}, {0.0}, {0.0}},
+                            path, managed, calibration));
+                    compare_state(failing.export_checkpoint(), before_failure);
+                    ARIADNE_TESTING_EXPECT_EQUAL(budget.available(), std::size_t{1});
+                }
+                const Batch::ManagedBatchTraining invalid_grain{scheduler, 0u, 2u, budget};
+                const Batch::ManagedBatchTraining invalid_limit{scheduler, 1u, 0u, budget};
+                for (const auto* invalid: {&invalid_grain, &invalid_limit}) {
+                    ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                        Batch::select_managed_dispatch(calibration, false, network, 1u, *invalid));
+                }
+            }
+        } catch (...) {
+            scheduler.set_concurrency(previous_workers);
+            throw;
+        }
+        scheduler.set_concurrency(previous_workers);
     }
 
     void test_managed_training_transaction() {
@@ -1487,6 +1604,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_ordered_parallel_reverse);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_training_transaction);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_dispatch_screen_calibration);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_calibrated_dispatch_transaction);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_production_training_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_reusable_training_trace_lifetime);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_multi_epoch_candidate_training);

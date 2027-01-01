@@ -39,6 +39,8 @@
 #include "ann/backend.hpp"
 #include "training_forward.hpp"
 #include "batch_forward.hpp"
+#include "threading/concurrency_budget.hpp"
+#include "threading/thread_manager.hpp"
 
 namespace Ariadne {
 namespace {
@@ -318,6 +320,66 @@ double NeuralCpu::Detail::TrainingAccess::loss_batch_managed(
         : infer_batch_parallel_sample_major(session.snapshot_, inputs,
               managed.scheduler, managed.minimum_block_rows,
               managed.lane_limit, managed.spawn_budget);
+    return evaluate_predictions(session.loss_, predictions, targets, false).mean_loss;
+}
+
+NeuralCpu::Detail::ManagedDispatchChoice NeuralCpu::Detail::select_managed_dispatch(
+    const ManagedDispatchCalibration& calibration, bool training,
+    const NeuralNetwork& network, std::size_t samples,
+    const ManagedBatchTraining& managed) {
+    if (managed.lane_limit == 0u || managed.minimum_block_rows == 0u)
+        throw std::invalid_argument("Neural parallel block and lane limits must be positive");
+    const auto available_lanes = 1u + std::min<std::size_t>({
+        managed.lane_limit - 1u, managed.scheduler.concurrency(), managed.spawn_budget.available()});
+    return select_managed_dispatch(calibration, training, samples,
+                                   network.parameter_count(), available_lanes);
+}
+
+std::vector<std::vector<double>> NeuralCpu::Detail::infer_batch_calibrated(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchTrainingPath* path, const ManagedBatchTraining& managed,
+    const ManagedDispatchCalibration& calibration) {
+    const auto choice = select_managed_dispatch(calibration, false, snapshot.network(),
+                                               inputs.size(), managed);
+    if (choice.lanes == 1u) {
+        if (path)
+            return infer_batch_with_path(snapshot, inputs, path->affine, path->panel_rows);
+        return infer_batch_sample_major(snapshot, inputs);
+    }
+    if (path)
+        return infer_batch_parallel_with_path(snapshot, inputs, path->affine,
+            path->panel_rows, managed.scheduler, managed.minimum_block_rows,
+            choice.lanes, managed.spawn_budget);
+    return infer_batch_parallel_sample_major(snapshot, inputs, managed.scheduler,
+        managed.minimum_block_rows, choice.lanes, managed.spawn_budget);
+}
+
+double NeuralCpu::Detail::TrainingAccess::train_batch_calibrated(
+    NeuralTrainingSession& session,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets,
+    const BatchTrainingPath* path, const ManagedBatchTraining& managed,
+    const ManagedDispatchCalibration& calibration,
+    TrainingPhaseTimings* timings) {
+    const auto choice = select_managed_dispatch(calibration, true,
+        session.snapshot_.network(), inputs.size(), managed);
+    if (choice.lanes == 1u)
+        return session.train_batch_impl(inputs, targets, path, timings);
+    const ManagedBatchTraining selected{managed.scheduler, managed.minimum_block_rows,
+        choice.lanes, managed.spawn_budget, choice.reverse_path};
+    return session.train_batch_impl(inputs, targets, path, timings, &selected);
+}
+
+double NeuralCpu::Detail::TrainingAccess::loss_batch_calibrated(
+    const NeuralTrainingSession& session,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets,
+    const BatchTrainingPath* path, const ManagedBatchTraining& managed,
+    const ManagedDispatchCalibration& calibration) {
+    validate_training_batch(session.snapshot_.network(), session.loss_, inputs, targets);
+    const auto predictions = infer_batch_calibrated(session.snapshot_, inputs, path,
+                                                   managed, calibration);
     return evaluate_predictions(session.loss_, predictions, targets, false).mean_loss;
 }
 

@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f1 explicit calibration selector implemented, CI pending; actual dispatch qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f1 corrected functional CI green, coverage below gate; E8f2a calibrated transaction access implemented, CI pending; benchmark dispatch validation pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7791,3 +7791,40 @@ Do not automatically equate reference profiles with ARM/x86 ISA
 or scheduler maximum; the final default and configuration contract
 remain to be decided after validation. No public dispatch activation,
 new dependency, benchmark timing in CI or E9 start.
+
+### E8f2a explicit calibrated transaction routing (2027-01-01)
+
+E8f1 corrected tip passed all 18 Actions checks including both
+sanitizer jobs. Codecov project 97.32% (-0.03 points), patch
+93.33% against 97.35%; both statuses red. Extend selector tests
+with disabled tiers (zero and single-lane thresholds). No coverage
+threshold changes; recovery must be verified, not assumed.
+
+Integrate the private selector with actual inference, training and
+validation-loss operations. Bound observed available lanes by the
+caller-inclusive limit, scheduler workers and available shared
+permits. Reject invalid grain/limit even if the policy is serial.
+This snapshot does not reserve or guarantee subsequent admission.
+Use the existing affine path and original serial producer when
+selection is serial, rather than a managed one-lane surrogate.
+For selected managed inference, reuse the existing sample-major
+or packed/direct block runner. For training use the same
+train_batch_impl, overriding only the lane ceiling and reverse path
+in a borrowed operation-local configuration. Loss uses inference
+selection independently and does not write optimizer or trace
+state. No new arithmetic, pool, persistent policy, public API or
+automatic profile identification.
+
+Tests use a small synthetic calibration rather than benchmark-sized
+networks. Compare bitwise predictions, loss and complete AdamW
+checkpoints with frozen layer, three forward traversals, one/odd/even
+batch sizes, zero/one worker, exhausted permits, selected reverse
+wave counts, rollback on forward overflow and invalid grain/limit.
+Actual plan admission may shrink after selection if other operations
+take permits. No new scheduler contract. CI/coverage pending.
+
+Next E8f2b: expose explicit reference calibration in existing engine
+benchmark and collector, report selected ceiling/path apart from
+actual admission, add held-out B256 multi-epoch and odd workload
+cases, then local qualification on both reference hosts. No automatic
+production dispatch or E9 until evidence and gate decisions.

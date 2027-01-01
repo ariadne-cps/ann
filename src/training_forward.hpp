@@ -197,6 +197,21 @@ struct ManagedBatchTraining {
     BatchReversePath reverse_path = BatchReversePath::Serial;
 };
 
+/** @brief Select with the current scheduler and shared permit ceiling.
+ *  This is a snapshot, not an admission reservation.
+ */
+ManagedDispatchChoice select_managed_dispatch(
+    const ManagedDispatchCalibration& calibration, bool training,
+    const NeuralNetwork& network, std::size_t samples,
+    const ManagedBatchTraining& managed);
+
+/** @brief Explicit calibrated inference with the original serial fallback. */
+std::vector<std::vector<double>> infer_batch_calibrated(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const BatchTrainingPath* path, const ManagedBatchTraining& managed,
+    const ManagedDispatchCalibration& calibration);
+
 /** @brief Private managed forward-trace candidate with ordered mean reduction.
  *  A null path selects sample-major trace production; otherwise use the
  *  shared direct/packed layer traversal. The caller supplies exclusive
@@ -257,6 +272,20 @@ struct TrainingAccess {
                               const std::vector<std::vector<double>>& targets,
                               const BatchTrainingPath* path,
                               const ManagedBatchTraining& managed);
+    /** @brief Explicit calibrated access, with no retained policy or public dispatch. */
+    static double train_batch_calibrated(NeuralTrainingSession& session,
+                              const std::vector<std::vector<double>>& inputs,
+                              const std::vector<std::vector<double>>& targets,
+                              const BatchTrainingPath* path,
+                              const ManagedBatchTraining& managed,
+                              const ManagedDispatchCalibration& calibration,
+                              TrainingPhaseTimings* timings = nullptr);
+    static double loss_batch_calibrated(const NeuralTrainingSession& session,
+                              const std::vector<std::vector<double>>& inputs,
+                              const std::vector<std::vector<double>>& targets,
+                              const BatchTrainingPath* path,
+                              const ManagedBatchTraining& managed,
+                              const ManagedDispatchCalibration& calibration);
     static double train_batch_diagnostic(NeuralTrainingSession& session,
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets,
