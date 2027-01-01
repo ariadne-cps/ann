@@ -65,6 +65,14 @@ class ForwardPanelScratch {
     std::vector<double> values_;
 };
 
+/** @brief Default inline traversal, with no scheduler or task allocation. */
+struct SerialBatchBlocks {
+    template<class Work>
+    void operator()(std::size_t units, Work&& work) const {
+        work(0u, units);
+    }
+};
+
 /** @brief Produce one layer for independent sample rows.
  *
  *  Panel packing and reuse across a batch follow the macro/microkernel
@@ -85,8 +93,16 @@ class ForwardPanelScratch {
  *  The caller owns all rows and discards results on failure.
  *  The path and panel limit are explicit experimental choices; this
  *  function does not implement automatic shape dispatch.
+ *  RunBlocks must synchronously partition [0, units) into disjoint
+ *  ranges and join all work before returning or throwing. Units are
+ *  rows for Direct and aligned pairs (plus the final odd row) for
+ *  PackedPair. Packing occurs once on the caller; the panel is read-only
+ *  throughout each joined compute wave, following the shared packed
+ *  operand strategy of @cite Smith2014ManyThreadedGEMM.
+ *  Accessors and activation must support concurrent disjoint row access.
  */
-template<class InputAt, class AffineAt, class OutputAt, class Activate>
+template<class InputAt, class AffineAt, class OutputAt, class Activate,
+         class RunBlocks = SerialBatchBlocks>
 void forward_batch_layer(std::span<const double> weights,
                          std::span<const double> biases,
                          std::size_t width, std::size_t samples,
@@ -94,7 +110,8 @@ void forward_batch_layer(std::span<const double> weights,
                          OutputAt output_at, Activate activate,
                          BatchAffinePath path, std::size_t panel_rows,
                          ForwardPanelScratch& scratch,
-                         bool omit_identity_epilogue = false) {
+                         bool omit_identity_epilogue = false,
+                         RunBlocks run_blocks = {}) {
     const auto rows = biases.size();
     if (weights.size() != DenseKernel::packed_affine_elements(width, rows))
         throw std::invalid_argument("Invalid batch affine weights");
@@ -115,12 +132,14 @@ void forward_batch_layer(std::span<const double> weights,
 
     switch (path) {
         case BatchAffinePath::Direct:
-            for (std::size_t n = 0; n < samples; ++n) {
-                const auto affine = affine_at(n);
-                DenseKernel::affine_rows_native(weights, input_at(n), biases, affine);
-                if (!omit_identity_epilogue)
-                    activate(std::span<const double>(affine), output_at(n));
-            }
+            run_blocks(samples, [&](std::size_t first_row, std::size_t last_row) {
+                for (std::size_t n = first_row; n < last_row; ++n) {
+                    const auto affine = affine_at(n);
+                    DenseKernel::affine_rows_native(weights, input_at(n), biases, affine);
+                    if (!omit_identity_epilogue)
+                        activate(std::span<const double>(affine), output_at(n));
+                }
+            });
             break;
         case BatchAffinePath::PackedPair: {
             const auto panel = std::min(panel_rows, rows);
@@ -130,24 +149,28 @@ void forward_batch_layer(std::span<const double> weights,
                 auto packed = buffer.first(width * count);
                 DenseKernel::pack_affine_panel(weights, width, rows, first, count, packed);
                 const auto panel_biases = biases.subspan(first, count);
-                std::size_t n = 0u;
-                for (; samples - n >= 2u; n += 2u) {
-                    const auto a0 = affine_at(n).subspan(first, count);
-                    const auto a1 = affine_at(n + 1u).subspan(first, count);
-                    DenseKernel::affine_panel_packed_pair(packed, input_at(n), input_at(n + 1u),
-                        panel_biases, a0, a1);
-                    if (!omit_identity_epilogue) {
-                        activate(std::span<const double>(a0), output_at(n).subspan(first, count));
-                        activate(std::span<const double>(a1), output_at(n + 1u).subspan(first, count));
+                const auto units = samples / 2u + samples % 2u;
+                run_blocks(units, [&](std::size_t first_unit, std::size_t last_unit) {
+                    std::size_t n = 2u * first_unit;
+                    const auto last_row = last_unit == units ? samples : 2u * last_unit;
+                    for (; last_row - n >= 2u; n += 2u) {
+                        const auto a0 = affine_at(n).subspan(first, count);
+                        const auto a1 = affine_at(n + 1u).subspan(first, count);
+                        DenseKernel::affine_panel_packed_pair(packed, input_at(n), input_at(n + 1u),
+                            panel_biases, a0, a1);
+                        if (!omit_identity_epilogue) {
+                            activate(std::span<const double>(a0), output_at(n).subspan(first, count));
+                            activate(std::span<const double>(a1), output_at(n + 1u).subspan(first, count));
+                        }
                     }
-                }
-                for (; n < samples; ++n) {
-                    const auto affine = affine_at(n).subspan(first, count);
-                    DenseKernel::affine_panel_packed_candidate(packed, input_at(n),
-                        panel_biases, affine);
-                    if (!omit_identity_epilogue)
-                        activate(std::span<const double>(affine), output_at(n).subspan(first, count));
-                }
+                    for (; n < last_row; ++n) {
+                        const auto affine = affine_at(n).subspan(first, count);
+                        DenseKernel::affine_panel_packed_candidate(packed, input_at(n),
+                            panel_biases, affine);
+                        if (!omit_identity_epilogue)
+                            activate(std::span<const double>(affine), output_at(n).subspan(first, count));
+                    }
+                });
                 first += count;
             }
             break;
@@ -243,6 +266,18 @@ std::vector<std::vector<double>> infer_batch_with_path(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
     BatchAffinePath path, std::size_t panel_rows);
+
+/** @brief Private managed layer-batch inference candidate (E8b2).
+ *  One panel workspace, one set of hidden/output rows and one admission
+ *  plan across layers and panels. Grain rounds up to pairs for PackedPair.
+ *  Production dispatch is unchanged.
+ */
+std::vector<std::vector<double>> infer_batch_parallel_with_path(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    BatchAffinePath path, std::size_t panel_rows,
+    ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
+    ConcurrencyBudget& spawn_budget);
 
 } // namespace Ariadne::NeuralCpu::Detail
 

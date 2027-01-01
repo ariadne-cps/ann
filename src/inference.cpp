@@ -492,10 +492,14 @@ std::vector<std::vector<double>> Detail::infer_batch_candidate(
     return infer_batch_with_path(snapshot, inputs, BatchAffinePath::PackedPair, panel);
 }
 
-std::vector<std::vector<double>> Detail::infer_batch_with_path(
+namespace Detail {
+namespace {
+
+template<class RunBlocks>
+std::vector<std::vector<double>> infer_batch_with_path_impl(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs,
-    BatchAffinePath path, std::size_t panel_rows) {
+    BatchAffinePath path, std::size_t panel_rows, RunBlocks run_blocks) {
     if (path != BatchAffinePath::Direct && path != BatchAffinePath::PackedPair)
         throw std::invalid_argument("Unknown batch affine path");
     if (path == BatchAffinePath::PackedPair && panel_rows == 0u)
@@ -544,10 +548,40 @@ std::vector<std::vector<double>> Detail::infer_batch_with_path(
             parameters.subspan(layer.biases_offset, layer.outputs),
             layer.inputs, samples, input_at, output_at, output_at,
             select_activation_row(layer.activation),
-            path, panel_rows, scratch, layer.activation == NeuralActivation::Identity);
+            path, panel_rows, scratch, layer.activation == NeuralActivation::Identity,
+            run_blocks);
     }
     return result;
 }
+
+} // namespace
+
+std::vector<std::vector<double>> infer_batch_with_path(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    BatchAffinePath path, std::size_t panel_rows) {
+    return infer_batch_with_path_impl(snapshot, inputs, path, panel_rows, SerialBatchBlocks{});
+}
+
+std::vector<std::vector<double>> infer_batch_parallel_with_path(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    BatchAffinePath path, std::size_t panel_rows,
+    ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
+    ConcurrencyBudget& spawn_budget) {
+    const bool paired = path == BatchAffinePath::PackedPair;
+    const auto units = paired ? inputs.size() / 2u + inputs.size() % 2u : inputs.size();
+    const auto grain = paired ? minimum_block_rows / 2u + minimum_block_rows % 2u
+                              : minimum_block_rows;
+    const IndependentBlockPlan plan(units, grain, lane_limit, scheduler.concurrency(),
+                                    &spawn_budget);
+    const auto run_blocks = [&](std::size_t, auto&& work) {
+        plan.execute(scheduler, work);
+    };
+    return infer_batch_with_path_impl(snapshot, inputs, path, panel_rows, run_blocks);
+}
+
+} // namespace Detail
 
 NeuralGradientResult differentiate(
     const NeuralParameterSnapshot& snapshot,

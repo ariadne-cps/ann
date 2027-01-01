@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a qualified (18/18); E8b1 shared managed block admission and nested inference candidate implemented; packed/traced forward and production scheduling pending |
+| E8 | Threading and bounded deterministic reductions | E8a and E8b1 functional CI green (18/18 each); E8b2 managed layer-batch candidate implemented, CI pending; traced forward and production scheduling pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -6978,3 +6978,48 @@ packed once and shared read-only, and then to training trace
 production with one full-batch trace owner. Do not enable public
 automatic parallel dispatch before functional and performance gates.
 No benchmarks in CI, no E7 regression campaign reopening.
+
+### E8b2 shared packed-panel parallel inference (2027-01-01)
+
+The actual E8b1 main tip `30d26cc0a6684b50b9d8d3c25f5366ede5f2d4ed`
+has 18/18 successful GitHub Actions checks (including both sanitizer
+configurations). Separate Codecov statuses are red: project 96.75%
+(-0.32 percentage points versus f9a0ae0) and patch 86.88% (target
+97.06%); the previous tip also had red Codecov statuses. Do not equate
+functional CI success with complete coverage qualification. Add explicit
+caller-only and simultaneous caller/child failure checks for the E8b1
+admission path; exact uncovered-line attribution and new coverage
+results remain pending.
+
+Extend the existing layer-batch inference producer, not the public
+dispatch. Share the same forward_batch_layer traversal with serial
+inference and the existing serial training trace producer. The default
+inline runner retains the original serial arithmetic and allocates no
+tasks. A private managed candidate reuses one IndependentBlockPlan
+across the operation. For direct affine, partition sample rows; for
+packed affine partition aligned two-sample units with only the final
+odd row using the original single-row kernel. Round the row grain up
+to whole pair units. Preserve pair grouping across block boundaries,
+the ordered checked FMA and existing activation epilogue.
+
+Pack each bounded weight panel once on the caller (see Goto and van de
+Geijn 2008, Van Zee and van de Geijn 2015, Smith et al. 2014, already
+in references.bib). All admitted blocks read this panel concurrently
+and write disjoint rows; join before overwriting the panel or advancing
+the layer. Keep exactly one set of parity batch buffers, one output
+batch and one panel workspace; no copy of full-batch storage per worker.
+Reuse the existing managed scheduler, rounding scope and shared permits;
+no new dependency pin, worker pool, global budget or public setting.
+Zero workers or unavailable permits execute inline. No claim that a
+task wave per panel is profitable: scheduling overhead and the grain
+crossover need E8e local evidence.
+
+Add C++ tests for direct/packed equivalence bit-for-bit to their serial
+paths, empty/single/odd/even samples, mixed activations, uneven panels,
+grain variants, concurrency zero/one, exhausted permits, nested
+cooperative join, later-layer overflow in caller/child, recovery and
+invalid configuration/input. E8b2 is a private candidate; compilation,
+sanitizer and coverage qualification are pending. Next E8b3 extends the
+same block runner to a single-owner training trace, keeping the reverse
+sweep and parameter accumulation serial and unchanged until E8c.
+No CI timing, E7 reopening or automatic production dispatch.

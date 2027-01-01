@@ -909,8 +909,115 @@ class TestDerivatives : public Ariadne::Testing::ContextFixture {
                     Batch::infer_batch_parallel_sample_major(
                         large, overflow_inputs, scheduler, 1u, 4u, spawn_budget));
                 ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+                // Caller-only and simultaneous caller/child failure.
+                overflow_inputs.back()[0] = 0.0;
+                overflow_inputs.front()[0] = 2.0;
+                ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                    Batch::infer_batch_parallel_sample_major(
+                        large, overflow_inputs, scheduler, 1u, 4u, spawn_budget));
+                ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+                overflow_inputs.back()[0] = 2.0;
+                ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                    Batch::infer_batch_parallel_sample_major(
+                        large, overflow_inputs, scheduler, 1u, 4u, spawn_budget));
+                ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
                 compare(run());
             }
+        } catch (...) {
+            scheduler.set_concurrency(previous_workers);
+            throw;
+        }
+        scheduler.set_concurrency(previous_workers);
+    }
+
+    void test_managed_parallel_layer_batch_inference() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        using Rows = std::vector<std::vector<double>>;
+        const NeuralNetwork network(7u, {{19u, NeuralActivation::Tanh},
+                                         {3u, NeuralActivation::Softplus},
+                                         {23u, NeuralActivation::Relu},
+                                         {11u, NeuralActivation::Sigmoid},
+                                         {9u, NeuralActivation::Identity}});
+        const auto model = neural_initialize_parameters(network, 73u);
+        auto& scheduler = ThreadManager::instance();
+        const auto previous_workers = scheduler.concurrency();
+        ConcurrencyBudget spawn_budget(1u);
+        const auto compare = [&](const Rows& actual, const Rows& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+            for (std::size_t n = 0; n < expected.size(); ++n) {
+                ARIADNE_TESTING_EXPECT_EQUAL(actual.at(n).size(), expected[n].size());
+                for (std::size_t j = 0; j < expected[n].size(); ++j)
+                    ARIADNE_TESTING_EXPECT_EQUAL(
+                        std::bit_cast<std::uint64_t>(actual.at(n).at(j)),
+                        std::bit_cast<std::uint64_t>(expected[n][j]));
+            }
+        };
+        try {
+            for (std::size_t workers: {0u, 1u}) {
+                if (workers > scheduler.maximum_concurrency())
+                    continue;
+                scheduler.set_concurrency(workers);
+                for (std::size_t samples: {0u, 1u, 3u, 17u, 18u}) {
+                    Rows inputs(samples, std::vector<double>(7u));
+                    for (std::size_t n = 0; n < samples; ++n)
+                        for (std::size_t j = 0; j < 7u; ++j)
+                            inputs[n][j] = (static_cast<double>((j + 3u * n) % 17u) - 8.0) / 8.0;
+                    for (auto path: {Batch::BatchAffinePath::Direct,
+                                     Batch::BatchAffinePath::PackedPair}) {
+                        const auto expected = Batch::infer_batch_with_path(model, inputs, path, 4u);
+                        for (std::size_t grain: {1u, 5u, 32u}) {
+                            compare(Batch::infer_batch_parallel_with_path(
+                                model, inputs, path, 4u, scheduler, grain, 4u, spawn_budget), expected);
+                            ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+                        }
+                        if (workers != 0u && samples == 17u) {
+                            {
+                                auto permit = spawn_budget.try_acquire();
+                                ARIADNE_TESTING_PROVE(permit.has_value());
+                                compare(Batch::infer_batch_parallel_with_path(
+                                    model, inputs, path, 4u, scheduler, 1u, 4u, spawn_budget), expected);
+                                ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{0});
+                            }
+                            auto nested = scheduler.enqueue([&] {
+                                return Batch::infer_batch_parallel_with_path(
+                                    model, inputs, path, 4u, scheduler, 1u, 4u, spawn_budget);
+                            });
+                            compare(nested.get(), expected);
+                        }
+                    }
+                }
+            }
+            const auto path = Batch::BatchAffinePath::PackedPair;
+            const NeuralParameterSnapshot large(
+                NeuralNetwork(1u, {{1u, NeuralActivation::Identity},
+                                   {1u, NeuralActivation::Identity}}),
+                {1.0, 0.0, 1e308, 0.0});
+            Rows inputs(17u, {0.0});
+            const auto expected = Batch::infer_batch_with_path(large, inputs, path, 1u);
+            for (std::size_t failing_row: {0u, 16u}) {
+                inputs[failing_row][0] = 2.0;
+                ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                    Batch::infer_batch_parallel_with_path(
+                        large, inputs, path, 1u, scheduler, 1u, 4u, spawn_budget));
+                ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
+                inputs[failing_row][0] = 0.0;
+                compare(Batch::infer_batch_parallel_with_path(
+                    large, inputs, path, 1u, scheduler, 1u, 4u, spawn_budget), expected);
+            }
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_parallel_with_path(
+                    large, inputs, path, 1u, scheduler, 0u, 4u, spawn_budget));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_parallel_with_path(
+                    large, inputs, path, 1u, scheduler, 1u, 0u, spawn_budget));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_parallel_with_path(
+                    large, inputs, path, 0u, scheduler, 1u, 4u, spawn_budget));
+            inputs.back().clear();
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                Batch::infer_batch_parallel_with_path(
+                    large, inputs, path, 1u, scheduler, 1u, 4u, spawn_budget));
+            ARIADNE_TESTING_EXPECT_EQUAL(spawn_budget.available(), std::size_t{1});
         } catch (...) {
             scheduler.set_concurrency(previous_workers);
             throw;
@@ -1419,6 +1526,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_layer_batch_inference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_parallel_sample_major_inference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_managed_parallel_sample_major_inference);
+    ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_managed_parallel_layer_batch_inference);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_batch_candidate_policy);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_scalar_hardware_fma);
     ARIADNE_TESTING_ADD_TEST(TestDerivatives, test_native_kernel_dispatch);
