@@ -922,6 +922,170 @@ class TestTraining : public Testing::ContextFixture {
                 spawn_budget, trace_storage, static_cast<Batch::BatchReversePath>(-1)));
     }
 
+    void test_managed_training_transaction() {
+        namespace Batch = Ariadne::NeuralCpu::Detail;
+        using Rows = std::vector<std::vector<double>>;
+        const auto bits = [](double x) { return std::bit_cast<std::uint64_t>(x); };
+        const auto compare = [&](const std::vector<double>& actual,
+                                 const std::vector<double>& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.size(), expected.size());
+            for (std::size_t p = 0; p < expected.size(); ++p)
+                ARIADNE_TESTING_EXPECT_EQUAL(bits(actual.at(p)), bits(expected[p]));
+        };
+        const auto compare_state = [&](const NeuralTrainingCheckpoint& actual,
+                                       const NeuralTrainingCheckpoint& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.steps, expected.steps);
+            ARIADNE_TESTING_PROVE(actual.trainable_layers == expected.trainable_layers);
+            compare(actual.snapshot.values(), expected.snapshot.values());
+            compare(actual.first_moment, expected.first_moment);
+            compare(actual.second_moment, expected.second_moment);
+        };
+        const NeuralNetwork network(7u, {{33u, NeuralActivation::Tanh},
+                                         {5u, NeuralActivation::Softplus},
+                                         {9u, NeuralActivation::Identity}});
+        const auto initial = neural_initialize_parameters(network, 123u);
+        const Batch::BatchTrainingPath direct{Batch::BatchAffinePath::Direct, 4u};
+        const Batch::BatchTrainingPath packed{Batch::BatchAffinePath::PackedPair, 4u};
+        const Batch::BatchTrainingPath* paths[]{nullptr, &direct, &packed};
+        auto& scheduler = ThreadManager::instance();
+        const auto previous_workers = scheduler.concurrency();
+        ConcurrencyBudget budget(1u);
+        try {
+            scheduler.set_concurrency(std::min(std::size_t{1}, scheduler.maximum_concurrency()));
+            for (auto reverse: {Batch::BatchReversePath::Serial,
+                               Batch::BatchReversePath::OrderedSampleWaves,
+                               Batch::BatchReversePath::OrderedParameterWaves}) {
+                const Batch::ManagedBatchTraining managed{scheduler, 1u, 2u, budget, reverse};
+                for (const auto* path: paths) {
+                    const auto train = [&](NeuralTrainingSession& session, const Rows& inputs,
+                                           const Rows& targets) {
+                        return Batch::TrainingAccess::train_batch_managed(
+                            session, inputs, targets, path, managed);
+                    };
+                    for (auto loss: {NeuralLossKind::MeanSquaredError,
+                                     NeuralLossKind::BinaryCrossEntropyWithLogits}) {
+                        for (auto kind: {NeuralOptimizerKind::Sgd, NeuralOptimizerKind::AdamW}) {
+                            NeuralOptimizerOptions options;
+                            options.kind = kind;
+                            options.weight_decay = 0.01;
+                            if (kind == NeuralOptimizerKind::Sgd)
+                                options.momentum = 0.5;
+                            const std::vector<bool> mask{true, false, true};
+                            NeuralTrainingSession baseline(initial, options, loss, mask);
+                            NeuralTrainingSession candidate(initial, options, loss, mask);
+                            for (std::size_t samples: {17u, 8u, 1u, 17u}) {
+                                Rows inputs(samples, std::vector<double>(7u));
+                                Rows targets(samples, std::vector<double>(9u));
+                                for (std::size_t n = 0; n < samples; ++n) {
+                                    for (std::size_t j = 0; j < 7u; ++j)
+                                        inputs[n][j] = (static_cast<double>((j + n) % 13u) - 6.0) / 8.0;
+                                    for (std::size_t j = 0; j < 9u; ++j)
+                                        targets[n][j] = static_cast<double>((j + n) % 5u) / 4.0;
+                                }
+                                const auto before_loss = candidate.export_checkpoint();
+                                const auto address = Batch::TrainingAccess::retained_trace_address(candidate);
+                                const auto capacity = Batch::TrainingAccess::retained_trace_capacity(candidate);
+                                ARIADNE_TESTING_EXPECT_EQUAL(
+                                    bits(Batch::TrainingAccess::loss_batch_managed(
+                                        candidate, inputs, targets, path, managed)),
+                                    bits(Batch::TrainingAccess::loss_batch_sample_major(
+                                        baseline, inputs, targets)));
+                                compare_state(candidate.export_checkpoint(), before_loss);
+                                ARIADNE_TESTING_PROVE(address ==
+                                    Batch::TrainingAccess::retained_trace_address(candidate));
+                                ARIADNE_TESTING_EXPECT_EQUAL(capacity,
+                                    Batch::TrainingAccess::retained_trace_capacity(candidate));
+                                const auto expected = Batch::TrainingAccess::train_batch_sample_major(
+                                    baseline, inputs, targets);
+                                Batch::TrainingPhaseTimings timings;
+                                const auto actual = Batch::TrainingAccess::train_batch_managed(
+                                    candidate, inputs, targets, path, managed, &timings);
+                                ARIADNE_TESTING_EXPECT_EQUAL(bits(actual), bits(expected));
+                                compare_state(candidate.export_checkpoint(), baseline.export_checkpoint());
+                                ARIADNE_TESTING_EXPECT_EQUAL(budget.available(), std::size_t{1});
+                                auto invalid = inputs;
+                                invalid.back().pop_back();
+                                const auto before = candidate.export_checkpoint();
+                                ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                                    train(candidate, invalid, targets));
+                                ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                                    train(candidate, inputs, Rows{}));
+                                compare_state(candidate.export_checkpoint(), before);
+                            }
+                        }
+                    }
+
+                    // Test finite loss but a nonfinite derivative in a
+                    // frozen layer, and a finite derivative sum overflow.
+                    const NeuralNetwork two_layers(1u, {{1u, NeuralActivation::Identity},
+                                                         {1u, NeuralActivation::Identity}});
+                    for (bool frozen_first: {true, false}) {
+                        const std::vector<double> params = frozen_first
+                            ? std::vector<double>{0.0, 0.0, 1.0, 0.0}
+                            : std::vector<double>{1.0, 0.0, 0.0, 0.0};
+                        NeuralTrainingSession frozen(NeuralParameterSnapshot(two_layers, params),
+                            sgd(), NeuralLossKind::MeanSquaredError, {!frozen_first, frozen_first});
+                        (void)train(frozen, {{0.0}, {0.0}}, {{0.0}, {0.0}});
+                        const auto before = frozen.export_checkpoint();
+                        ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                            train(frozen, {{0.0}, {1e308}}, {{0.0}, {-2.0}}));
+                        compare_state(frozen.export_checkpoint(), before);
+                        ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                            train(frozen, {{1e308}, {1e308}}, {{-1.0}, {-1.0}}));
+                        compare_state(frozen.export_checkpoint(), before);
+                        (void)train(frozen, {{0.0}, {0.0}}, {{0.0}, {0.0}});
+                        ARIADNE_TESTING_EXPECT_EQUAL(frozen.steps(), before.steps + 1u);
+                    }
+
+                    NeuralTrainingSession overflow(affine(1e308, 0.0), sgd());
+                    const auto before_forward = overflow.export_checkpoint();
+                    ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                        train(overflow, {{0.0}, {2.0}}, {{0.0}, {0.0}}));
+                    compare_state(overflow.export_checkpoint(), before_forward);
+                    NeuralTrainingSession loss_failure(affine(0.0, 0.0), sgd());
+                    const auto before_loss = loss_failure.export_checkpoint();
+                    ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                        train(loss_failure, {{0.0}, {0.0}}, {{0.0}, {1e308}}));
+                    compare_state(loss_failure.export_checkpoint(), before_loss);
+                    // The gradients and loss are finite; only AdamW's
+                    // second moment or SGD's parameter update overflows.
+                    for (auto kind: {NeuralOptimizerKind::Sgd, NeuralOptimizerKind::AdamW}) {
+                        NeuralOptimizerOptions options;
+                        options.kind = kind;
+                        options.learning_rate = kind == NeuralOptimizerKind::Sgd ? 1e308 : 0.01;
+                        NeuralTrainingSession optimizer(affine(0.0, 0.0), options);
+                        (void)train(optimizer, {{0.0}, {0.0}}, {{0.0}, {0.0}});
+                        const auto before = optimizer.export_checkpoint();
+                        ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                            train(optimizer, {{1e200}, {1e200}}, {{-1.0}, {-1.0}}));
+                        compare_state(optimizer.export_checkpoint(), before);
+                        (void)train(optimizer, {{0.0}, {0.0}}, {{0.0}, {0.0}});
+                        ARIADNE_TESTING_EXPECT_EQUAL(optimizer.steps(), before.steps + 1u);
+                    }
+                    ARIADNE_TESTING_EXPECT_EQUAL(budget.available(), std::size_t{1});
+                    // Admission exhaustion must keep the actual optimizer
+                    // transaction correct, not just its gradient helper.
+                    {
+                        auto permit = budget.try_acquire();
+                        ARIADNE_TESTING_PROVE(permit.has_value());
+                        NeuralTrainingSession fallback(initial, sgd()), baseline(initial, sgd());
+                        const Rows inputs(3u, std::vector<double>(7u, 0.5));
+                        const Rows targets(3u, std::vector<double>(9u, 0.25));
+                        ARIADNE_TESTING_EXPECT_EQUAL(bits(train(fallback, inputs, targets)),
+                            bits(Batch::TrainingAccess::train_batch_sample_major(
+                                baseline, inputs, targets)));
+                        compare_state(fallback.export_checkpoint(), baseline.export_checkpoint());
+                        ARIADNE_TESTING_EXPECT_EQUAL(budget.available(), std::size_t{0});
+                    }
+                }
+            }
+        } catch (...) {
+            scheduler.set_concurrency(previous_workers);
+            throw;
+        }
+        scheduler.set_concurrency(previous_workers);
+    }
+
     void test_production_training_dispatch() {
         namespace Batch = Ariadne::NeuralCpu::Detail;
         const NeuralNetwork network(7u, {{33u, NeuralActivation::Tanh},
@@ -1256,6 +1420,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_layer_batch_training);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_parallel_training_trace);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_ordered_parallel_reverse);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_managed_training_transaction);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_production_training_dispatch);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_reusable_training_trace_lifetime);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_multi_epoch_candidate_training);

@@ -39,6 +39,7 @@ namespace Ariadne {
 namespace NeuralCpu::Detail {
 struct TrainingAccess;
 struct BatchTrainingPath;
+struct ManagedBatchTraining;
 struct TrainingPhaseTimings;
 }
 
@@ -143,7 +144,8 @@ class NeuralTrainingSession {
     double train_batch_impl(const std::vector<std::vector<double>>& inputs,
                             const std::vector<std::vector<double>>& targets,
                             const NeuralCpu::Detail::BatchTrainingPath* path,
-                            NeuralCpu::Detail::TrainingPhaseTimings* phase_timings = nullptr);
+                            NeuralCpu::Detail::TrainingPhaseTimings* phase_timings = nullptr,
+                            const NeuralCpu::Detail::ManagedBatchTraining* managed = nullptr);
 
     // Cache is not checkpoint state. Copying a session copies only its
     // computational state; moving may transfer the bounded cache.

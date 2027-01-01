@@ -114,6 +114,19 @@ std::vector<double> parameter_gradient_with_reusable_trace(
 /** @brief Explicit experimental reverse traversal, never automatic dispatch. */
 enum class BatchReversePath { Serial, OrderedSampleWaves, OrderedParameterWaves };
 
+/** @brief Borrowed synchronous managed execution configuration.
+ *  No scheduler, budget or path is retained in a training session.
+ *  The caller keeps scheduler configuration stable and shares permits
+ *  with other admitted operations. The lane count includes the caller.
+ */
+struct ManagedBatchTraining {
+    ThreadManager& scheduler;
+    std::size_t minimum_block_rows;
+    std::size_t lane_limit;
+    ConcurrencyBudget& spawn_budget;
+    BatchReversePath reverse_path = BatchReversePath::Serial;
+};
+
 /** @brief Private managed forward-trace candidate with ordered mean reduction.
  *  A null path selects sample-major trace production; otherwise use the
  *  shared direct/packed layer traversal. The caller supplies exclusive
@@ -137,7 +150,8 @@ std::vector<double> parameter_gradient_with_parallel_trace(
     const BatchTrainingPath* path,
     ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
     ConcurrencyBudget& spawn_budget, std::vector<double>& trace_storage,
-    BatchReversePath reverse_path = BatchReversePath::Serial);
+    BatchReversePath reverse_path = BatchReversePath::Serial,
+    TrainingPhaseTimings* timings = nullptr);
 
 /** @brief Private test/benchmark access; not installed as a public selector. */
 struct TrainingAccess {
@@ -160,6 +174,19 @@ struct TrainingAccess {
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets,
                               BatchAffinePath path, std::size_t panel_rows);
+    /** @brief Explicit E8 candidate using the actual loss and optimizer transaction. */
+    static double train_batch_managed(NeuralTrainingSession& session,
+                              const std::vector<std::vector<double>>& inputs,
+                              const std::vector<std::vector<double>>& targets,
+                              const BatchTrainingPath* path,
+                              const ManagedBatchTraining& managed,
+                              TrainingPhaseTimings* timings = nullptr);
+    /** @brief Read-only matched loss using managed inference, not trace storage. */
+    static double loss_batch_managed(const NeuralTrainingSession& session,
+                              const std::vector<std::vector<double>>& inputs,
+                              const std::vector<std::vector<double>>& targets,
+                              const BatchTrainingPath* path,
+                              const ManagedBatchTraining& managed);
     static double train_batch_diagnostic(NeuralTrainingSession& session,
                               const std::vector<std::vector<double>>& inputs,
                               const std::vector<std::vector<double>>& targets,

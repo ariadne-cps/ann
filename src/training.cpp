@@ -296,6 +296,31 @@ double NeuralCpu::Detail::TrainingAccess::train_batch(
     return session.train_batch_impl(inputs, targets, &selection);
 }
 
+double NeuralCpu::Detail::TrainingAccess::train_batch_managed(
+    NeuralTrainingSession& session,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets,
+    const BatchTrainingPath* path, const ManagedBatchTraining& managed,
+    TrainingPhaseTimings* timings) {
+    return session.train_batch_impl(inputs, targets, path, timings, &managed);
+}
+
+double NeuralCpu::Detail::TrainingAccess::loss_batch_managed(
+    const NeuralTrainingSession& session,
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets,
+    const BatchTrainingPath* path, const ManagedBatchTraining& managed) {
+    validate_training_batch(session.snapshot_.network(), session.loss_, inputs, targets);
+    const auto predictions = path
+        ? infer_batch_parallel_with_path(session.snapshot_, inputs, path->affine,
+              path->panel_rows, managed.scheduler, managed.minimum_block_rows,
+              managed.lane_limit, managed.spawn_budget)
+        : infer_batch_parallel_sample_major(session.snapshot_, inputs,
+              managed.scheduler, managed.minimum_block_rows,
+              managed.lane_limit, managed.spawn_budget);
+    return evaluate_predictions(session.loss_, predictions, targets, false).mean_loss;
+}
+
 double NeuralCpu::Detail::TrainingAccess::train_batch_diagnostic(
     NeuralTrainingSession& session,
     const std::vector<std::vector<double>>& inputs,
@@ -314,7 +339,8 @@ double NeuralTrainingSession::train_batch_impl(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& targets,
     const NeuralCpu::Detail::BatchTrainingPath* path,
-    NeuralCpu::Detail::TrainingPhaseTimings* phase_timings) {
+    NeuralCpu::Detail::TrainingPhaseTimings* phase_timings,
+    const NeuralCpu::Detail::ManagedBatchTraining* managed) {
     if (steps_ == std::numeric_limits<std::size_t>::max())
         throw std::overflow_error("Neural optimizer step count overflow");
     NeuralExecutionSession execution(snapshot_);
@@ -325,8 +351,15 @@ double NeuralTrainingSession::train_batch_impl(
         mean_loss = evaluated.mean_loss;
         return std::move(evaluated.output_cotangents);
     };
-    auto parameter_gradient = NeuralCpu::Detail::parameter_gradient_with_reusable_trace(
-        execution.snapshot(), inputs, cotangents, path, phase_timings, trace_storage_.values);
+    // Select only the gradient producer. Loss evaluation, validation,
+    // optimizer arithmetic and publication use the same transaction.
+    auto parameter_gradient = managed
+        ? NeuralCpu::Detail::parameter_gradient_with_parallel_trace(
+              execution.snapshot(), inputs, cotangents, path, managed->scheduler,
+              managed->minimum_block_rows, managed->lane_limit, managed->spawn_budget,
+              trace_storage_.values, managed->reverse_path, phase_timings)
+        : NeuralCpu::Detail::parameter_gradient_with_reusable_trace(
+              execution.snapshot(), inputs, cotangents, path, phase_timings, trace_storage_.values);
     using Clock = std::chrono::steady_clock;
     const auto optimizer_started = phase_timings ? Clock::now() : Clock::time_point{};
     auto updated = snapshot_.export_values();

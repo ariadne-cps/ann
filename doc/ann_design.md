@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8c1 functional CI green; E8c1 Codecov green (98.70% patch); E8c2 disjoint parameter-range reduction candidate implemented, CI pending; production dispatch and performance qualification pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8c1 functional CI green; E8c2 17/18 checks green at E8d start, remaining coverage pending; E8d explicit managed transaction candidate implemented, CI and performance qualification pending |
 | E9 | Inference, VJP and Jacobian optimization | Planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -7171,3 +7171,52 @@ caller-side ordered waves and disjoint-parameter ordered waves at
 matched work and worker budgets. Select or refine only on evidence,
 including memory footprint and synchronization overhead. No timing
 in CI, no external CPU backend, no premature E9.
+
+### E8d explicit managed training transaction and loss (2027-01-01)
+
+At entry, E8c2 `19f303a4eca661eed9b420335c13441a2a77f8e8` had
+17/18 successful Actions checks including both sanitizer jobs;
+macOS coverage still running and no Codecov statuses available.
+No known failure; do not declare full qualification yet.
+
+Connect the explicit E8 forward/reverse candidates to the existing
+NeuralTrainingSession transaction, using a private borrowed
+ManagedBatchTraining configuration (scheduler, caller-inclusive lanes,
+grain, shared budget and explicit reverse path). Add only an optional
+private argument to train_batch_impl. The selected gradient producer
+is the only change to its computation: the same target validation,
+loss and cotangent callback, SGD/AdamW update, frozen parameter mask,
+snapshot validation and commit remain in one implementation. All
+managed work joins before the caller modifies optimizer state.
+No persistent scheduler reference, new worker pool or public selector;
+the E6/E7 production dispatch remains unchanged. Scratch retention,
+checkpoint semantics, and failure atomicity are unchanged. Threaded
+training still requires exclusive mutation of a session.
+
+Add private TrainingAccess entry points for actual managed training
+and read-only loss, the latter using the existing managed inference
+producers without touching the trace cache. Thread optional diagnostic
+phase totals through the existing gradient implementation and
+transaction; no clocks on the ordinary path. This permits E8e matched
+end-to-end timings, not just microkernel or isolated gradient timings.
+No separate optimizer or loss algorithm, no new bibliography method
+or dependency pin. Explicit caller-owned scheduler configuration
+and permits can be reused across steps; no automatic thresholds.
+
+Tests compare complete checkpoint parameters, both moment vectors,
+step count and loss bitwise to sample-major serial training across
+all three forward and three reverse choices, SGD with momentum and
+AdamW, MSE and BCE logits, frozen layers, and alternating batch sizes.
+Read-only loss must not alter checkpoint or trace cache. Test invalid
+inputs/targets, forward overflow, loss overflow, frozen derivative
+product/sum overflow, optimizer-only overflow, successful recovery,
+and budget exhaustion through the actual transaction. Optional timing
+path exercised without asserting wall-clock durations.
+
+E8d is implemented, CI pending. Next E8e prepare maintainer-local
+Release benchmark controls for serial production, explicit same-path
+serial where useful, forward-only, ordered sample waves and ordered
+parameter waves, plus managed inference and loss. Report actual
+worker configuration, budget, numerical/checkpoint parity, phase
+times and memory evidence. No CI timing or automatic production
+dispatch before measured evidence; keep E8c1 and E8c2 as controls.

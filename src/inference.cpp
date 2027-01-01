@@ -936,7 +936,7 @@ std::vector<double> Detail::parameter_gradient_with_parallel_trace(
     const BatchTrainingPath* path,
     ThreadManager& scheduler, std::size_t minimum_block_rows, std::size_t lane_limit,
     ConcurrencyBudget& spawn_budget, std::vector<double>& trace_storage,
-    BatchReversePath reverse_path) {
+    BatchReversePath reverse_path, TrainingPhaseTimings* timings) {
     if (reverse_path != BatchReversePath::Serial &&
         reverse_path != BatchReversePath::OrderedSampleWaves &&
         reverse_path != BatchReversePath::OrderedParameterWaves)
@@ -945,7 +945,7 @@ std::vector<double> Detail::parameter_gradient_with_parallel_trace(
     return parameter_gradient_with_predictions_impl(
         snapshot, inputs, cotangents,
         path ? std::optional<BatchAffinePath>(path->affine) : std::nullopt,
-        path ? path->panel_rows : 0u, nullptr, &trace_storage, &options, reverse_path);
+        path ? path->panel_rows : 0u, timings, &trace_storage, &options, reverse_path);
 }
 
 std::vector<double> Detail::parameter_gradient_with_predictions_diagnostic(
