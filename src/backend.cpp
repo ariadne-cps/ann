@@ -83,6 +83,13 @@ std::vector<std::vector<double>> NeuralExecutionSession::infer_batch(
     require(NeuralOperation::BatchInference);
     return NeuralCpu::infer_batch(snapshot_, inputs);
 }
+std::vector<std::vector<double>> NeuralExecutionSession::infer_batch_with_context(
+    const std::vector<std::vector<double>>& inputs,
+    const NeuralCpuParallelContext& context) const {
+    require(NeuralOperation::BatchInference);
+    return NeuralCpu::infer_batch_with_context(snapshot_, inputs, context);
+}
+
 NeuralGradientResult NeuralExecutionSession::differentiate(
     const std::vector<double>& input,
     const std::vector<double>& output_cotangent) const {

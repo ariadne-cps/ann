@@ -28,10 +28,43 @@
 
 #ifndef ARIADNE_ANN_CPU_INFERENCE_HPP
 #define ARIADNE_ANN_CPU_INFERENCE_HPP
+#include <cstddef>
 #include <vector>
 
 #include "ann/derivatives.hpp"
 #include "ann/network.hpp"
+namespace Ariadne {
+class ThreadManager;
+class ConcurrencyBudget;
+
+/** @brief Explicit reference calibration, not hardware detection.
+ *
+ *  The presets have been measured on the named reference hosts.
+ *  Neither is inferred from ISA, processor count or SIMD support.
+ *  Performance on other hosts or workloads is not guaranteed.
+ */
+enum class NeuralCpuParallelProfile {
+    M3Reference,
+    XeonReference
+};
+
+/** @brief Borrowed synchronous execution context for native CPU batches.
+ *
+ *  Keep scheduler configuration stable and both references alive for the
+ *  call. Share the budget with other potentially nested operations.
+ *  lane_limit includes the caller and must be positive. The profile
+ *  may select the original serial producer; fewer lanes may be admitted
+ *  than selected. No scheduler resize or retained references, and no
+ *  effect on model or checkpoint identity.
+ */
+struct NeuralCpuParallelContext {
+    ThreadManager& scheduler;
+    ConcurrencyBudget& spawn_budget;
+    std::size_t lane_limit;
+    NeuralCpuParallelProfile profile;
+};
+} // namespace Ariadne
+
 namespace Ariadne::NeuralCpu {
 /** @brief Evaluate a frozen model on one finite input vector. */
 std::vector<double> infer(const NeuralParameterSnapshot& snapshot,
@@ -43,6 +76,14 @@ std::vector<double> infer(const NeuralParameterSnapshot& snapshot,
 std::vector<std::vector<double>> infer_batch(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs);
+/** @brief Opt-in calibrated batch execution with the existing serial fallback.
+ *  The ordinary infer_batch remains unchanged. Throws invalid_argument
+ *  for an unknown profile or zero lane limit.
+ */
+std::vector<std::vector<double>> infer_batch_with_context(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const NeuralCpuParallelContext& context);
 /** @brief Compute a reverse-mode vector-Jacobian product for one sample. */
 NeuralGradientResult differentiate(
     const NeuralParameterSnapshot& snapshot,

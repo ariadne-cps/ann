@@ -515,6 +515,19 @@ std::vector<std::vector<double>> infer_batch(
     return Detail::infer_batch_candidate(snapshot, inputs);
 }
 
+std::vector<std::vector<double>> infer_batch_with_context(
+    const NeuralParameterSnapshot& snapshot,
+    const std::vector<std::vector<double>>& inputs,
+    const NeuralCpuParallelContext& context) {
+    const auto& calibration = Detail::reference_dispatch_calibration(context.profile);
+    const Detail::ManagedBatchTraining managed{
+        context.scheduler, 1u, context.lane_limit, context.spawn_budget};
+    const auto panel = Detail::candidate_packed_panel_rows(snapshot.network(), inputs.size());
+    const Detail::BatchTrainingPath path{Detail::BatchAffinePath::PackedPair, panel};
+    return Detail::infer_batch_calibrated(snapshot, inputs, panel ? &path : nullptr,
+                                          managed, calibration);
+}
+
 std::vector<std::vector<double>> Detail::infer_batch_candidate(
     const NeuralParameterSnapshot& snapshot,
     const std::vector<std::vector<double>>& inputs) {

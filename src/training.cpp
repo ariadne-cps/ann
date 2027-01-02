@@ -265,6 +265,41 @@ double NeuralTrainingSession::train_batch(
     return train_batch_impl(inputs, targets, &selection);
 }
 
+double NeuralTrainingSession::loss_batch_with_context(
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets,
+    const NeuralCpuParallelContext& context) const {
+    const auto& calibration = NeuralCpu::Detail::reference_dispatch_calibration(context.profile);
+    const NeuralCpu::Detail::ManagedBatchTraining managed{
+        context.scheduler, 1u, context.lane_limit, context.spawn_budget};
+    const auto panel = NeuralCpu::Detail::candidate_packed_panel_rows(snapshot_.network(), inputs.size());
+    const NeuralCpu::Detail::BatchTrainingPath path{NeuralCpu::Detail::BatchAffinePath::PackedPair, panel};
+    return NeuralCpu::Detail::TrainingAccess::loss_batch_calibrated(
+        *this, inputs, targets, panel ? &path : nullptr, managed, calibration);
+}
+
+double NeuralTrainingSession::train_batch_with_context(
+    const std::vector<std::vector<double>>& inputs,
+    const std::vector<std::vector<double>>& targets,
+    const NeuralCpuParallelContext& context) {
+    const auto& calibration = NeuralCpu::Detail::reference_dispatch_calibration(context.profile);
+    const NeuralCpu::Detail::ManagedBatchTraining managed{
+        context.scheduler, 1u, context.lane_limit, context.spawn_budget};
+    const auto panel = NeuralCpu::Detail::candidate_packed_panel_rows(snapshot_.network(), inputs.size());
+    const NeuralCpu::Detail::BatchTrainingPath path{NeuralCpu::Detail::BatchAffinePath::PackedPair, panel};
+    return NeuralCpu::Detail::TrainingAccess::train_batch_calibrated(
+        *this, inputs, targets, panel ? &path : nullptr, managed, calibration);
+}
+
+const NeuralCpu::Detail::ManagedDispatchCalibration&
+NeuralCpu::Detail::reference_dispatch_calibration(NeuralCpuParallelProfile profile) {
+    switch (profile) {
+        case NeuralCpuParallelProfile::M3Reference: return m3_screen_calibration;
+        case NeuralCpuParallelProfile::XeonReference: return xeon_screen_calibration;
+        default: throw std::invalid_argument("Unknown neural CPU parallel profile");
+    }
+}
+
 double NeuralCpu::Detail::TrainingAccess::train_batch_sample_major(
     NeuralTrainingSession& session,
     const std::vector<std::vector<double>>& inputs,

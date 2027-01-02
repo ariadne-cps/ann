@@ -23,7 +23,7 @@
  */
 
 /** @file ann/training.hpp
- *  @brief Sequential native-CPU training of frozen-snapshot neural models.
+ *  @brief Native-CPU training of frozen-snapshot neural models.
  */
 #ifndef ARIADNE_ANN_TRAINING_HPP
 #define ARIADNE_ANN_TRAINING_HPP
@@ -33,6 +33,7 @@
 #include <vector>
 
 #include "ann/network.hpp"
+#include "ann/inference.hpp"
 
 namespace Ariadne {
 
@@ -85,7 +86,7 @@ struct NeuralTrainingCheckpoint {
 
 /** @brief CPU mutable workspace, independent of all imported frozen snapshots.
  *
- *  Every training step processes a nonempty rectangular batch sequentially,
+ *  Every training step processes a nonempty rectangular batch,
  *  computes a sample-mean loss, backpropagates all samples, then performs
  *  one optimizer update. All parameter derivatives (including those
  *  of frozen layers), their batch sums, and input adjoints are checked
@@ -138,6 +139,17 @@ class NeuralTrainingSession {
      */
     double train_batch(const std::vector<std::vector<double>>& inputs,
                        const std::vector<std::vector<double>>& targets);
+
+    /** @brief Opt-in calibrated loss evaluation, independently selecting inference. */
+    double loss_batch_with_context(const std::vector<std::vector<double>>& inputs,
+                                   const std::vector<std::vector<double>>& targets,
+                                   const NeuralCpuParallelContext& context) const;
+    /** @brief Opt-in calibrated training with the same atomic optimizer transaction.
+     *  Context is borrowed for this call only and is not checkpoint state.
+     */
+    double train_batch_with_context(const std::vector<std::vector<double>>& inputs,
+                                    const std::vector<std::vector<double>>& targets,
+                                    const NeuralCpuParallelContext& context);
 
   private:
     friend struct NeuralCpu::Detail::TrainingAccess;

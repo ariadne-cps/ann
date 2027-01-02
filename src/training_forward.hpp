@@ -126,7 +126,7 @@ enum class BatchReversePath { Serial, OrderedSampleWaves, OrderedParameterWaves 
 /** @brief A provisional, explicitly selected work-size calibration.
  *  These are data from reference hosts, not CPU/ISA identification.
  *  A caller must not infer the calibration solely from architecture
- *  or scheduler worker count. No production dispatch selects it yet.
+ *  or scheduler worker count. Only explicit reference context selects it.
  */
 struct ManagedDispatchThreshold {
     std::size_t minimum_samples;
@@ -140,7 +140,7 @@ struct ManagedDispatchCalibration {
     ManagedDispatchThreshold training;
 };
 
-/** @brief Reference-host screening candidates, not qualified defaults.
+/** @brief Reference-host calibrations, not automatic defaults.
  *  Thresholds are deliberately rounded, conservative and depend on
  *  work dimensions, never on a named network or optimizer.
  */
@@ -151,6 +151,9 @@ inline constexpr ManagedDispatchCalibration m3_screen_calibration{
 // Exclude the unstable small inference crossover from this calibration.
 inline constexpr ManagedDispatchCalibration xeon_screen_calibration{
     {64u, 30000u, 4u}, {64u, 100000u, 8u}, {256u, 100000u, 1u}};
+
+/** @brief Resolve only an explicitly named public reference profile. */
+const ManagedDispatchCalibration& reference_dispatch_calibration(NeuralCpuParallelProfile profile);
 
 struct ManagedDispatchChoice {
     std::size_t lanes = 1u;

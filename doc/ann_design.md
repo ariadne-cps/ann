@@ -1242,8 +1242,8 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f2a functionally qualified and coverage recovered; E8f2b qualified functionally and both reference dispatch campaigns complete (684/684); E8f3a narrow Xeon calibration, focused retest pending |
-| E9 | Inference, VJP and Jacobian optimization | Planned |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f2a functionally qualified and coverage recovered; E8f2b qualified functionally and both reference dispatch campaigns complete (684/684); E8f3a narrowed Xeon calibration functionally qualified and focused local retest recorded; E8f3b explicit C++ parallel context implemented, CI pending |
+| E9 | External-gradient updates (CEGIS L1), inference/VJP/Jacobian optimization, directional and mixed input-parameter derivatives (CEGIS L2) | Planned after E8 |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
 | E12 | Qualification, attribution audit and cleanup | Planned |
@@ -7984,3 +7984,82 @@ E8 remains open for final qualification and the explicit production
 configuration contract. Avoid repeating the complete M3 or Xeon
 campaign, chasing the best of every grid or forcing parallel training
 where there is no robust advantage.
+
+### E8f3b explicit public C++ parallel context (2027-01-02)
+
+At entry E8f3a `a60d10b79466361360f28bd13cdd22b8a7055df0`
+has 18/18 successful Actions checks including both sanitizer jobs;
+Codecov project 97.42%, patch unaffected, both successful.
+
+The maintainer's focused Xeon retest (e8-dispatch-xeon-narrow.tar.gz)
+was reviewed in the preceding intervention: 126 completed processes,
+882 raw timings, within-host bitwise parity and all dispatch decisions
+consistent with the narrowed policy. Selected median paired speedups:
+Cartpole B64 inference at requested 4 lanes, serial choice 1.001;
+Quadrotor B64 inference at 4 lanes 1.291 (1.092–1.335);
+Stress B64 inference at 8 lanes 1.338 (1.064–1.447);
+Multidimensional B256 step at requested 8, serial choice 1.006;
+Cartpole B64 epochs at requested 8, serial training 0.966;
+Multidimensional B256 epochs at requested 8, serial training 0.996.
+The explicit four-lane parameter-wave B256 control again shows
+conflicting results: step 0.861, epochs 1.664. Retain the narrowed
+Xeon calibration and unchanged M3 calibration. Do not equate serial
+training with serial validation when inference is independently
+eligible. Residual fallback overhead and sustained training opportunities
+remain for E10/E12. No additional calibration timing campaign is
+required for this increment. Evidence here records the preceding
+analysis rather than a new execution or independent archive reread.
+
+Expose opt-in C++ NeuralCpuParallelContext and NeuralCpuParallelProfile.
+The caller supplies borrowed ThreadManager and shared ConcurrencyBudget,
+a positive caller-inclusive lane ceiling and an explicitly named
+reference calibration. No automatic hardware identification, global ANN
+policy, scheduler resize, pool, persistent context or checkpoint changes.
+The original methods remain the default and unchanged. Separate named
+methods infer_batch_with_context, train_batch_with_context and
+loss_batch_with_context avoid changing existing method signatures or
+creating ambiguity for existing Python binding pointers. Reuse the
+same candidate packed/sample-major path, calibrated routing and atomic
+training transaction, with grain 1 as in measured campaigns. Unknown
+profiles and zero ceilings reject explicitly. Context lifetime ends with
+the synchronous operation; the shared permit ceiling is not a physical
+core count or guarantee of actual admission.
+
+C++ tests exercise actual reference profile dimensions, small and
+even/odd batches, complete checkpoint bitwise comparison, independent
+validation, exhausted/restored permits, empty inference, invalid
+configuration, input failure and overflow rollback. CI pending.
+Python remains unchanged in this increment; a borrowed C++ scheduler
+context is not implicitly a safe Python lifetime contract. E8f3c must
+review public API qualification, remaining coverage, binding scope and
+cleanup before closing E8. No additional kernel optimization or timings
+in CI.
+
+### Coordination with the CEGIS prototype (2027-01-02)
+
+Record the ANN-side roadmap extension discussed with the maintainer,
+based on cegis_plan.md revision 17, sections 2 and 3.1. No CEGIS
+implementation, new upstream dependencies or pin adoption in this
+increment. E9a immediately after E8: expose externally supplied
+parameter gradients using the existing SGD/AdamW transaction, verify
+canonical parameter layout, frozen snapshot identity, finiteness,
+trainability, step/moment state and atomic failure; no implicit
+reduction. This is the already planned learning-paradigm-independent
+capability, now an explicit CEGIS L1 priority. E9b: retain the existing
+first-order inference/VJP/Jacobian optimization work. E9c: add input
+directional derivatives and contracted mixed input-parameter derivatives
+for smooth networks, rather than materialising a full mixed matrix or
+introducing a general autodiff engine. CEGIS L2 permits an approximate
+finite-difference learner baseline; rigorous derivative bounds remain
+Neural Function/Function responsibilities. Qualify the exact derivative
+semantics and numerical implementation with analytic and independent
+finite-difference checks and verified scientific citations. E10 retains
+dataset, multi-epoch, monitoring and stopping work, and extends the
+generic objective/cotangent and independent-session infrastructure as
+needed for downstream objectives and counterexample sampling. E11/E12
+retain matched external comparisons and final qualification, including
+generic differential-residual workloads when supported. Do not move
+STL, HJ, certificate, dynamics or solver-specific loss construction
+into ANN. This refines the existing campaign, not a separate CEGIS
+engine or a mandate to advance downstream pins. E9 implementation
+remains gated on E8 completion.

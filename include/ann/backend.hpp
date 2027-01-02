@@ -33,6 +33,7 @@
 
 #include "ann/derivatives.hpp"
 #include "ann/network.hpp"
+#include "ann/inference.hpp"
 
 namespace Ariadne {
 
@@ -117,6 +118,11 @@ class NeuralExecutionSession {
      */
     std::vector<std::vector<double>> infer_batch(
         const std::vector<std::vector<double>>& inputs) const;
+
+    /** @brief Opt-in native CPU batch execution with borrowed parallel context. */
+    std::vector<std::vector<double>> infer_batch_with_context(
+        const std::vector<std::vector<double>>& inputs,
+        const NeuralCpuParallelContext& context) const;
 
     /** @brief Reverse-mode vector-Jacobian product for c dot network(input).
      *
