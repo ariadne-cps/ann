@@ -1242,8 +1242,8 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f2a functionally qualified and coverage recovered; E8f2b qualified functionally and both reference dispatch campaigns complete (684/684); E8f3a narrowed Xeon calibration functionally qualified and focused local retest recorded; E8f3b explicit C++ parallel context implemented (15/18 Actions checks green at E8f3c entry); E8f3c public contract documented, final CI/coverage gate pending |
-| E9 | External-gradient updates (CEGIS L1), inference/VJP/Jacobian optimization, directional and mixed input-parameter derivatives (CEGIS L2) | Planned after E8 |
+| E8 | Threading and bounded deterministic reductions | Closed within the measured M3/Xeon reference envelope; E8f3b/c 18/18 Actions checks and Codecov green (97.46% project, 100% public API patch); residual fallback and sustained Xeon training limitations and Python parallel context follow-up tracked in E10/E12 |
+| E9 | External-gradient updates (CEGIS L1), inference/VJP/Jacobian optimization, directional and mixed input-parameter derivatives (CEGIS L2) | E9a external-gradient C++/Python API and tests implemented, CI pending; E9b/c planned |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
 | E12 | Qualification, attribution audit and cleanup | Planned |
@@ -8107,3 +8107,55 @@ is requested. Once the public C++ CI and coverage gate is green,
 close E8 within the measured reference-host envelope with the
 documented residual fallback and sustained Xeon training limitations,
 then start E9a (CEGIS L1) without another optimization campaign.
+
+### E8 closure and E9a external parameter-gradient updates (2027-01-02)
+
+E8f3b `814196dda67cb4f2d0b38387428d70e22d0f22eb` and E8f3c
+`090252b9e99813e0cc89c90775d0dcff05e6af2c` both passed all 18
+Actions checks including both sanitizer jobs. Codecov project
+97.46%, public API patch 100%, documentation patch unaffected;
+all statuses green. Close E8 within the previously documented
+reference-host performance envelope. No new timing evidence or
+claim of universal speedup. Preserve the C++ opt-in context,
+sequential defaults, explicit experimental controls and the E10/E12
+follow-up for sustained Xeon training, fallback overhead, Python
+shared Threading ownership and final cleanup.
+
+E9a implements CEGIS L1 in the existing native CPU training session:
+apply_gradient(snapshot_sha256, parameter_gradient), in C++ and
+Python. The caller supplies one finite value per canonical weight
+and bias (including frozen layers), with the exact current snapshot
+content digest. Reject wrong size, nonfinite entries and mismatched
+topology/parameter bits before publication. The digest is the
+existing canonical SHA-256 identity, not a session generation or
+proof of gradient provenance. A zero update or return to identical
+model contents may permit reuse of the digest; no replay-prevention
+claim. The caller owns objective, reduction and scaling; no implicit
+loss evaluation, averaging, clipping or gradient recomputation.
+
+Extract the existing SGD/AdamW update and publication body into
+one private commit_parameter_gradient method. The supervised path
+retains its early step-count check, gradient producer, arithmetic
+order and phase timing around the same update. The external path
+checks its own step count and complete gradient, then invokes that
+same transaction. No extra hashing or gradient scan on ordinary
+supervised training. Preserve frozen bits, moments, decay, step
+count, and complete rollback on failed arithmetic. No new optimizer,
+serialization format, backend or dependency. The external path
+does not touch the retained forward trace. Existing scientific
+attribution for the optimizer algorithms remains applicable; this
+increment introduces no new mathematical update rule.
+
+C++ tests compare mixed ordinary/external updates against ordinary
+training for SGD with momentum and AdamW, including frozen signed
+zero and exact moment bits; exercise stale digest, wrong topology,
+wrong signed-zero identity, wrong dimensions, nonfinite frozen and
+trainable entries, step-count overflow and late arithmetic failure.
+Independent direct gradient oracle checks absence of implicit scaling
+and repeated identical-content updates. Python smoke test exercises
+the public derivative-to-update path and stale-digest rejection.
+README documents both language APIs. Functional CI/coverage pending;
+no local performance measurement requested for E9a. The external
+gradient is approximate binary64 learner data, not a validated
+derivative or certificate. Next E9b after qualification, followed
+by E9c contracted mixed derivatives (CEGIS L2).

@@ -30,6 +30,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 #include "ann/network.hpp"
@@ -86,7 +87,7 @@ struct NeuralTrainingCheckpoint {
 
 /** @brief CPU mutable workspace, independent of all imported frozen snapshots.
  *
- *  Every training step processes a nonempty rectangular batch,
+ *  A supervised batch step processes a nonempty rectangular batch,
  *  computes a sample-mean loss, backpropagates all samples, then performs
  *  one optimizer update. All parameter derivatives (including those
  *  of frozen layers), their batch sums, and input adjoints are checked
@@ -140,6 +141,23 @@ class NeuralTrainingSession {
     double train_batch(const std::vector<std::vector<double>>& inputs,
                        const std::vector<std::vector<double>>& targets);
 
+    /** @brief Apply one optimizer step using a caller-computed parameter gradient.
+     *
+     *  snapshot_sha256 must equal neural_snapshot_sha256 of the current
+     *  model (topology and exact parameter bits). The gradient must contain
+     *  one finite entry per canonical parameter, including frozen layers.
+     *  No loss evaluation, averaging, clipping or other implicit scaling.
+     *  The caller is responsible for the objective and gradient provenance.
+     *  Uses the same optimizer, decay, trainability mask and atomic commit
+     *  as train_batch. The digest identifies model content, not a session
+     *  version: identical model contents may accept the same digest again.
+     *  @throws std::invalid_argument for a mismatched digest, dimension or
+     *  nonfinite gradient; std::overflow_error for failed update arithmetic
+     *  or step count overflow. Observable training state is unchanged on failure.
+     */
+    void apply_gradient(const std::string& snapshot_sha256,
+                        const std::vector<double>& parameter_gradient);
+
     /** @brief Opt-in calibrated loss evaluation, independently selecting inference. */
     double loss_batch_with_context(const std::vector<std::vector<double>>& inputs,
                                    const std::vector<std::vector<double>>& targets,
@@ -158,6 +176,10 @@ class NeuralTrainingSession {
                             const NeuralCpu::Detail::BatchTrainingPath* path,
                             NeuralCpu::Detail::TrainingPhaseTimings* phase_timings = nullptr,
                             const NeuralCpu::Detail::ManagedBatchTraining* managed = nullptr);
+
+    // Shared optimizer transaction. Both callers have checked the step
+    // counter and the complete canonical gradient before entry.
+    void commit_parameter_gradient(const std::vector<double>& parameter_gradient);
 
     // Cache is not checkpoint state. Copying a session copies only its
     // computational state; moving may transfer the bounded cache.

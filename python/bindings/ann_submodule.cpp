@@ -148,7 +148,9 @@ void ann_submodule(pybind11::module& module) {
         .def("loss_batch", &NeuralTrainingSession::loss_batch,
              pybind11::arg("inputs"), pybind11::arg("targets"))
         .def("train_batch", &NeuralTrainingSession::train_batch,
-             pybind11::arg("inputs"), pybind11::arg("targets"));
+             pybind11::arg("inputs"), pybind11::arg("targets"))
+        .def("apply_gradient", &NeuralTrainingSession::apply_gradient,
+             pybind11::arg("snapshot_sha256"), pybind11::arg("parameter_gradient"));
 
     module.def("neural_initialize_parameters", &neural_initialize_parameters,
                pybind11::arg("network"), pybind11::arg("seed"));

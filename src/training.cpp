@@ -37,6 +37,7 @@
 #include <utility>
 
 #include "ann/backend.hpp"
+#include "ann/serialization.hpp"
 #include "training_forward.hpp"
 #include "batch_forward.hpp"
 #include "threading/concurrency_budget.hpp"
@@ -436,6 +437,21 @@ double NeuralCpu::Detail::TrainingAccess::train_batch_diagnostic(
     return session.train_batch_impl(inputs, targets, &selection, &timings);
 }
 
+void NeuralTrainingSession::apply_gradient(
+    const std::string& snapshot_sha256,
+    const std::vector<double>& parameter_gradient) {
+    if (steps_ == std::numeric_limits<std::size_t>::max())
+        throw std::overflow_error("Neural optimizer step count overflow");
+    if (parameter_gradient.size() != snapshot_.network().parameter_count())
+        throw std::invalid_argument("Wrong external neural gradient dimension");
+    if (!std::all_of(parameter_gradient.begin(), parameter_gradient.end(),
+                     [](double value) { return std::isfinite(value); }))
+        throw std::invalid_argument("Non-finite external neural gradient");
+    if (snapshot_sha256 != neural_snapshot_sha256(snapshot_))
+        throw std::invalid_argument("External neural gradient snapshot mismatch");
+    commit_parameter_gradient(parameter_gradient);
+}
+
 double NeuralTrainingSession::train_batch_impl(
     const std::vector<std::vector<double>>& inputs,
     const std::vector<std::vector<double>>& targets,
@@ -463,6 +479,16 @@ double NeuralTrainingSession::train_batch_impl(
               execution.snapshot(), inputs, cotangents, path, phase_timings, trace_storage_.values);
     using Clock = std::chrono::steady_clock;
     const auto optimizer_started = phase_timings ? Clock::now() : Clock::time_point{};
+    commit_parameter_gradient(parameter_gradient);
+    if (phase_timings)
+        phase_timings->optimizer_update_commit_ns += static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                Clock::now() - optimizer_started).count());
+    return mean_loss;
+}
+
+void NeuralTrainingSession::commit_parameter_gradient(
+    const std::vector<double>& parameter_gradient) {
     auto updated = snapshot_.export_values();
     auto first = first_moment_;
     auto second = second_moment_;
@@ -510,11 +536,6 @@ double NeuralTrainingSession::train_batch_impl(
     first_moment_.swap(first);
     second_moment_.swap(second);
     steps_ = next_step;
-    if (phase_timings)
-        phase_timings->optimizer_update_commit_ns += static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                Clock::now() - optimizer_started).count());
-    return mean_loss;
 }
 
 NeuralParameterSnapshot neural_initialize_parameters(

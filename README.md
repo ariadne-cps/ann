@@ -143,6 +143,28 @@ or portable atomic no-replace semantics for concurrent writers; clients
 must serialize writers to the same destination. Low-level multi-file
 save APIs remain available but are not atomic.
 
+## External objective gradients (C++ and Python)
+
+A training session can apply a parameter gradient computed by the caller,
+without evaluating its built-in supervised loss. For example, in Python:
+
+```python
+frozen = trainer.export_snapshot()
+digest = neural_snapshot_sha256(frozen)
+# gradient is the caller's derivative in canonical parameter order.
+trainer.apply_gradient(digest, gradient)
+```
+
+The same method is available in C++. Supply one finite value for every
+canonical weight and bias, including frozen layers. The digest must match
+the current model's topology and exact parameter bits. It identifies model
+content, not a session version or the provenance of the gradient. Identical
+model contents may accept the same digest again. The caller must compute
+and scale the gradient for its own objective; there is no implicit
+averaging, clipping or loss evaluation. SGD/AdamW, decay, trainability,
+moments and step counting use the same atomic update as supervised training.
+A rejected gradient or failed optimizer update leaves the checkpoint unchanged.
+
 ## Opt-in parallel CPU batches (C++)
 
 The ordinary batch APIs keep their existing sequential execution policy

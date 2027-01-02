@@ -36,6 +36,7 @@ from pyariadne_ann import (
     NeuralOptimizerOptions,
     NeuralTrainingSession,
     neural_initialize_parameters,
+    neural_snapshot_sha256,
     neural_shuffled_indices,
     neural_replace_output_head,
     NeuralNetwork,
@@ -280,3 +281,21 @@ def test_m5_frozen_layers_and_replaced_output_head():
     with pytest.raises(ValueError):
         neural_replace_output_head(
             source, NeuralDenseLayerSpec(0, NeuralActivation.Identity), 3)
+
+
+def test_external_gradient_binding():
+    model = NeuralNetwork(1, [NeuralDenseLayerSpec(1, NeuralActivation.Identity)])
+    initial = NeuralParameterSnapshot(model, [1.0, 0.0])
+    options = NeuralOptimizerOptions()
+    options.learning_rate = 0.125
+    trainer = NeuralTrainingSession(initial, options)
+    frozen = trainer.export_snapshot()
+    digest = neural_snapshot_sha256(frozen)
+    derivatives = NeuralExecutionSession(frozen).differentiate([2.0], [2.0])
+    trainer.apply_gradient(digest, derivatives.parameter_gradient)
+    assert trainer.export_snapshot().values() == [0.5, -0.25]
+    assert trainer.steps() == 1
+    with pytest.raises(ValueError):
+        trainer.apply_gradient(digest, derivatives.parameter_gradient)
+    assert trainer.steps() == 1
+    assert trainer.export_snapshot().values() == [0.5, -0.25]

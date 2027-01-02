@@ -118,6 +118,108 @@ class TestTraining : public Testing::ContextFixture {
         ARIADNE_TESTING_EXPECT_EQUAL(trainer.steps(), std::size_t{1});
     }
 
+    void test_external_gradient_transaction() {
+        const auto compare = [this](const NeuralTrainingCheckpoint& actual,
+                                    const NeuralTrainingCheckpoint& expected) {
+            ARIADNE_TESTING_EXPECT_EQUAL(neural_snapshot_sha256(actual.snapshot),
+                                         neural_snapshot_sha256(expected.snapshot));
+            ARIADNE_TESTING_EXPECT_EQUAL(actual.steps, expected.steps);
+            ARIADNE_TESTING_PROVE(actual.trainable_layers == expected.trainable_layers);
+            for (std::size_t p = 0u; p < expected.first_moment.size(); ++p) {
+                ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual.first_moment.at(p)),
+                                             std::bit_cast<std::uint64_t>(expected.first_moment[p]));
+                ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(actual.second_moment.at(p)),
+                                             std::bit_cast<std::uint64_t>(expected.second_moment[p]));
+            }
+        };
+        const NeuralNetwork model(1u, {{1u, NeuralActivation::Identity},
+                                       {1u, NeuralActivation::Identity}});
+        const NeuralParameterSnapshot initial(model, {2.0, -0.0, 3.0, -1.0});
+        for (auto kind: {NeuralOptimizerKind::Sgd, NeuralOptimizerKind::AdamW}) {
+            auto opt = sgd(0.125);
+            opt.kind = kind;
+            opt.weight_decay = 0.125;
+            opt.momentum = kind == NeuralOptimizerKind::Sgd ? 0.5 : 0.0;
+            NeuralTrainingSession baseline(initial, opt, NeuralLossKind::MeanSquaredError, {false, true});
+            NeuralTrainingSession candidate(initial, opt, NeuralLossKind::MeanSquaredError, {false, true});
+            // External objective: sample mean of half squared residuals.
+            // Alternate ordinary and externally supplied steps in one session.
+            for (std::size_t step = 0u; step < 4u; ++step) {
+                const auto frozen = candidate.export_snapshot();
+                const auto digest = neural_snapshot_sha256(frozen);
+                const NeuralExecutionSession execution(frozen);
+                const std::vector<std::vector<double>> inputs{{0.5}, {1.0}};
+                const std::vector<std::vector<double>> targets{{0.25}, {-0.5}};
+                const auto predictions = execution.infer_batch(inputs);
+                const std::vector<std::vector<double>> cotangents{
+                    {predictions[0][0] - targets[0][0]},
+                    {predictions[1][0] - targets[1][0]}};
+                const auto derivatives = execution.differentiate_batch(
+                    inputs, cotangents, NeuralGradientReduction::Mean);
+                (void)baseline.train_batch(inputs, targets);
+                if (step % 2u == 0u)
+                    candidate.apply_gradient(digest, derivatives.parameter_gradient);
+                else
+                    (void)candidate.train_batch(inputs, targets);
+                const auto after = candidate.export_checkpoint();
+                compare(after, baseline.export_checkpoint());
+                ARIADNE_TESTING_EXPECT_EQUAL(std::bit_cast<std::uint64_t>(after.snapshot.values()[1]),
+                                             std::bit_cast<std::uint64_t>(-0.0));
+                ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                    candidate.apply_gradient(digest, derivatives.parameter_gradient));
+                compare(candidate.export_checkpoint(), after);
+            }
+            const auto before = candidate.export_checkpoint();
+            const auto digest = neural_snapshot_sha256(before.snapshot);
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                candidate.apply_gradient(digest, {1.0, 2.0}));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                candidate.apply_gradient(digest, {std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0, 0.0}));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                candidate.apply_gradient(digest, {0.0, 0.0, 0.0, std::numeric_limits<double>::infinity()}));
+            compare(candidate.export_checkpoint(), before);
+            // Same parameter count and values, different topology activation.
+            const NeuralNetwork other(1u, {{1u, NeuralActivation::Tanh},
+                                           {1u, NeuralActivation::Identity}});
+            const NeuralParameterSnapshot wrong_model(other, before.snapshot.export_values());
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                candidate.apply_gradient(neural_snapshot_sha256(wrong_model), {0.0, 0.0, 0.0, 0.0}));
+            auto wrong_values = before.snapshot.export_values();
+            wrong_values[1] = 0.0;
+            const NeuralParameterSnapshot wrong_bits(model, std::move(wrong_values));
+            ARIADNE_TESTING_EXPECT_THROWS(std::invalid_argument,
+                candidate.apply_gradient(neural_snapshot_sha256(wrong_bits), {0.0, 0.0, 0.0, 0.0}));
+            compare(candidate.export_checkpoint(), before);
+            auto saturated_state = before;
+            saturated_state.steps = std::numeric_limits<std::size_t>::max();
+            NeuralTrainingSession saturated(saturated_state);
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                saturated.apply_gradient(digest, {0.0, 0.0, 0.0, 0.0}));
+            compare(saturated.export_checkpoint(), saturated_state);
+
+            // A late optimizer failure must not publish the earlier update.
+            auto overflow_options = sgd(2.0);
+            overflow_options.kind = kind;
+            NeuralTrainingSession failing(affine(), overflow_options);
+            const auto before_failure = failing.export_checkpoint();
+            ARIADNE_TESTING_EXPECT_THROWS(std::overflow_error,
+                failing.apply_gradient(neural_snapshot_sha256(before_failure.snapshot),
+                    {0.25, std::numeric_limits<double>::max()}));
+            compare(failing.export_checkpoint(), before_failure);
+        }
+
+        // Independent non-supervised oracle: no averaging or loss evaluation.
+        NeuralTrainingSession direct(affine(), sgd(0.125));
+        direct.apply_gradient(neural_snapshot_sha256(direct.export_snapshot()), {4.0, -2.0});
+        ARIADNE_TESTING_EXPECT_EQUAL(direct.export_snapshot().values().at(0), 0.5);
+        ARIADNE_TESTING_EXPECT_EQUAL(direct.export_snapshot().values().at(1), 0.25);
+        const auto unchanged = neural_snapshot_sha256(direct.export_snapshot());
+        direct.apply_gradient(unchanged, {0.0, 0.0});
+        direct.apply_gradient(unchanged, {0.0, 0.0});
+        ARIADNE_TESTING_EXPECT_EQUAL(direct.steps(), std::size_t{3});
+        ARIADNE_TESTING_EXPECT_EQUAL(neural_snapshot_sha256(direct.export_snapshot()), unchanged);
+    }
+
     void test_minibatch_scaling_and_convergence() {
         NeuralTrainingSession trainer(affine(0.0, 0.0), sgd());
         // For x=1, two identical observations yield the same mean gradient.
@@ -1715,6 +1817,7 @@ int main(int argc, char** argv) {
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_sgd_exact_update_and_freezing);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_sgd_momentum_and_weight_decay);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_adamw_independent_one_step_oracle);
+    ARIADNE_TESTING_ADD_TEST(TestTraining, test_external_gradient_transaction);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_minibatch_scaling_and_convergence);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_bce_logits_and_classification_convergence);
     ARIADNE_TESTING_ADD_TEST(TestTraining, test_deterministic_initialization_and_shuffling);
