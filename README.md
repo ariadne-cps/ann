@@ -12,7 +12,7 @@ Ariadne ANN is a standalone C++20 library for dense feed-forward neural networks
 Its current implementation provides canonical network topology, frozen binary64
 parameter snapshots and native-CPU inference for individual samples and batches,
 reverse-mode input/parameter derivatives, input Jacobians, and per-batch gradient
-sum or mean reductions, plus native-CPU sequential minibatch training with
+sum or mean reductions, plus native-CPU minibatch training with
 MSE and binary cross entropy with logits, SGD (optionally with momentum)
 and AdamW. Deterministic seeded initialization and sample shuffling are provided.
 Supported layer activations are identity, ReLU, tanh, sigmoid and softplus.
@@ -22,7 +22,9 @@ final dense output head. A new training session resets optimizer state; masks
 are not saved in model-only snapshots. An optional three-file training
 checkpoint preserves the optimizer state and trainability mask.
 C++ and Python interfaces expose model metadata, parameter snapshots, backend
-capability queries, CPU inference, derivatives and training.
+capability queries, CPU inference, derivatives and training. C++ also exposes
+opt-in calibrated parallel batch inference, training and validation loss with
+a shared Threading budget; the ordinary methods remain sequential.
 Although independently maintained and usable, this repository is also part of the [Ariadne repository structure](https://github.com/ariadne-cps/ariadne/blob/main/doc/structure.md).
 
 ## Dependencies
@@ -37,7 +39,7 @@ Direct Git submodules, pinned to specific commits:
 The ANN C++ model, inference, Jacobian, training and serialization code
 does not depend on Function or Symbolic. Function-based and symbolic adapters
 belong in the planned `neural-set` repository. Threading remains a direct
-dependency for the planned parallel CPU implementation and the Ariadne
+dependency for the native parallel CPU implementation and the Ariadne
 command-line/logger benchmark.
 
 ## Layout
@@ -140,6 +142,56 @@ filesystem supports it. This does not provide crash-durable persistence
 or portable atomic no-replace semantics for concurrent writers; clients
 must serialize writers to the same destination. Low-level multi-file
 save APIs remain available but are not atomic.
+
+## Opt-in parallel CPU batches (C++)
+
+The ordinary batch APIs keep their existing sequential execution policy
+(including native SIMD). To opt into managed parallelism, supply a
+`NeuralCpuParallelContext` with the application's existing Threading
+scheduler and a shared spawn budget:
+
+```cpp
+#include "ariadne-ann.hpp"
+#include "threading/concurrency_budget.hpp"
+#include "threading/thread_manager.hpp"
+
+// Inside the application, after configuring its shared scheduler:
+auto& scheduler = Ariadne::ThreadManager::instance();
+// Reuse this budget across operations that may compete for workers.
+Ariadne::ConcurrencyBudget budget(3u);
+const Ariadne::NeuralCpuParallelContext context{
+    scheduler, budget, 4u,
+    Ariadne::NeuralCpuParallelProfile::M3Reference
+};
+
+// execution and trainer are existing ANN sessions.
+const auto predictions = execution.infer_batch_with_context(inputs, context);
+const auto loss = trainer.train_batch_with_context(inputs, targets, context);
+const auto validation_loss =
+    trainer.loss_batch_with_context(validation_inputs, validation_targets, context);
+```
+
+The example permits at most three additional workers plus the caller;
+it does not configure or resize the scheduler. The budget must be shared
+with other competing or nested operations, not created afresh for each
+one. The scheduler configuration must remain stable and both borrowed
+objects must outlive the synchronous call. The actual admitted worker
+count can be smaller, including zero. A mutable training session is
+not made safe for simultaneous updates by this context.
+
+Choose `M3Reference` or `XeonReference` explicitly. These are calibrations
+measured on the MacBook Air M3 and Xeon W-2155 reference hosts, not
+architecture detection or a performance guarantee on other machines.
+Small batches or insufficient permits use the original serial producer.
+The Xeon calibration currently selects serial training, with inference
+and validation loss independently eligible for parallelism. No change
+to snapshot identity, optimizer semantics or checkpoint format is implied.
+See the [E8 evidence in the design journal](doc/ann_design.md) for
+the measured envelope and residual performance limitations.
+
+The borrowed context is currently C++ only. Python retains its existing
+sequential batch API; shared scheduler/budget ownership and lifetime
+bindings must be designed before exposing a parallel context there.
 
 ## Performance benchmark
 

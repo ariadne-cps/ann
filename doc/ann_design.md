@@ -1242,7 +1242,7 @@ precision, shapes, semantics and worker budgets. No arbitrary speedup threshold.
 | E5 | Portable and SIMD microkernels | Qualified: ARM64 and x86-64 source-pinned loaded-library/disassembly gates complete; Xeon E3/E5 end-to-end comparison complete with 243/243 paired fixed-work wins and consistent epoch/time-to-target gains; 18/18 CI checks green |
 | E6 | Cache blocking, packing and shape dispatch | Qualified within current FP64 dispatch envelope: production CI green, M3/Xeon end-to-end E6d evidence and focused final Xeon affinity campaign complete (24/24 paired median wins); residual variability, allocator accounting and wider-envelope/full-system qualification remain tracked for E12 |
 | E7 | Operator fusion and activation optimization | Closed with documented performance reservations; bounded reuse retained, numerical and functional evidence complete within tested scope; residual cases tracked for E10/E12 |
-| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f2a functionally qualified and coverage recovered; E8f2b qualified functionally and both reference dispatch campaigns complete (684/684); E8f3a narrowed Xeon calibration functionally qualified and focused local retest recorded; E8f3b explicit C++ parallel context implemented, CI pending |
+| E8 | Threading and bounded deterministic reductions | E8a–E8d functional CI green; M3 raw screen (624/624), focused phases (234/234) and nested reverse phases (60/60) complete with bitwise parity; E8e5 SIMD qualified, M3 focused retest (150/150) and Xeon raw screen (738/738) complete; E8f2a functionally qualified and coverage recovered; E8f2b qualified functionally and both reference dispatch campaigns complete (684/684); E8f3a narrowed Xeon calibration functionally qualified and focused local retest recorded; E8f3b explicit C++ parallel context implemented (15/18 Actions checks green at E8f3c entry); E8f3c public contract documented, final CI/coverage gate pending |
 | E9 | External-gradient updates (CEGIS L1), inference/VJP/Jacobian optimization, directional and mixed input-parameter derivatives (CEGIS L2) | Planned after E8 |
 | E10 | Dataset and training-loop scalability | Planned |
 | E11 | Matched external experimental comparisons | Planned |
@@ -8063,3 +8063,47 @@ STL, HJ, certificate, dynamics or solver-specific loss construction
 into ANN. This refines the existing campaign, not a separate CEGIS
 engine or a mandate to advance downstream pins. E9 implementation
 remains gated on E8 completion.
+
+### E8f3c public contract review and final gate (2027-01-02)
+
+Review the actual public API at
+`814196dda67cb4f2d0b38387428d70e22d0f22eb`.
+At the latest check during this intervention, 15/18 Actions checks
+were successful, including Linux ARM/x86, Windows ARM/x86,
+ThreadSanitizer, ASan/UBSan and Ubuntu Coverage. macOS Coverage
+was in progress and macOS Debug/Release queued. No Codecov statuses
+yet. Do not mark the public API or E8 fully qualified until the
+remaining checks and coverage are available and green.
+
+Document the opt-in C++ context in README, including the actual
+Threading headers, shared budget and stable scheduler contract,
+caller-inclusive ceiling, serial fallback, reference profile scope,
+and independent validation selection. The mutable training session
+does not acquire concurrent-update safety merely by accepting a
+parallel context. The original C++ and Python methods remain
+sequential (with the existing SIMD dispatch).
+
+Binding review: the pinned Threading revision
+`dbaf62b1956de605433bc392017bdf6a73942c65` has no Python bindings
+for ThreadManager or ConcurrencyBudget; ANN's existing Python
+bindings expose neither. Do not bind a borrowed reference aggregate
+without an ownership/lifetime contract, invent a private Python
+worker pool, or allocate an independent budget implicitly per call.
+Keep the parallel context C++ only for this E8 gate. Track Python
+parallel context exposure as a follow-up in E10/E12 (earlier only
+if required by a concrete consumer), coordinated with the shared
+Threading binding contract. This is a scope decision, not a claim
+of C++/Python parallel feature parity. The existing sequential
+Python interface remains supported. CEGIS L1/L2 bindings are
+separate and must not be deferred on this account.
+
+The existing E8 explicit modes and opt-in diagnostic collectors
+remain useful as controls for E10 sustained training and E12
+qualification; do not remove their evidence or reintroduce
+diagnostic clocks in ordinary execution. Final cleanup remains
+in E12. No new kernel, API, test, dependency or timing changes
+in this documentation increment. No additional E8 local benchmark
+is requested. Once the public C++ CI and coverage gate is green,
+close E8 within the measured reference-host envelope with the
+documented residual fallback and sustained Xeon training limitations,
+then start E9a (CEGIS L1) without another optimization campaign.
